@@ -80,7 +80,8 @@ Everything is in `flightbox.py`, in this order:
      cached), callsign in airline colour (`AIRLINE_COLORS` by ICAO prefix), FROM ─✈─ TO
      with an aircraft sprite from `aircraft_kind()` (heavy/jet/turboprop/small/heli via
      ADS-B category + type code), stats row, page dots.
-   - Radar map (`draw_map`): north-up, 3 rings (outer = `RADIUS_NM`), sweep, numbered
+   - Radar map (`draw_map`): north-up, 3 rings (outer = `RADIUS_NM`, whose distance is the
+     bottom-left label, not the ring spacing), sweep, numbered
      dots with heading and fading trail. Positions are dead-reckoned between polls
      (`_live_position`) so planes glide.
    - Idle scenes: the `IDLE_SCENES` tuple, signature `scene(led, status, t)`. The default

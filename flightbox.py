@@ -698,8 +698,8 @@ def draw_map(led, flights, page_i, n_pages, t):
             s.set_at((round(cx + rr * math.cos(a)), round(cy + rr * math.sin(a))),
                      (52, 58, 76) if frac < 1 else (80, 86, 108))
     led.text("N", cx, 0, GREY, align="center")
-    ring_mi = RADIUS_NM * 1.15078 / 3
-    led.text(f"{ring_mi:.0f}MI" if not USE_METRIC else f"{ring_mi * 1.609:.0f}KM",
+    reach_mi = RADIUS_NM * 1.15078          # outer ring = search radius (rings at 1/3, 2/3)
+    led.text(f"{reach_mi:.0f}MI" if not USE_METRIC else f"{reach_mi * 1.609:.0f}KM",
              2, GH - 8, DIM)
 
     # radar sweep with a fading tail
