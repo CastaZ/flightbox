@@ -122,12 +122,14 @@ Section "Device"
     Option     "fbdev" "/dev/fb0"
 EndSection
 EOF
+# touch: X uses libinput, which ignores evdev's "Calibration"/"SwapAxes" options.
+# On the Waveshare (B) the touch axes are turned 90 degrees from the image; this
+# matrix swaps them and mirrors left-right (tested: right = next page, left = previous)
 sudo tee /etc/X11/xorg.conf.d/99-calibration.conf >/dev/null <<'EOF'
 Section "InputClass"
     Identifier   "calibration"
     MatchProduct "ADS7846 Touchscreen"
-    Option "Calibration" "3932 300 294 3801"
-    Option "SwapAxes"    "1"
+    Option "CalibrationMatrix" "0 -1 1 1 0 0 0 0 1"
 EndSection
 EOF
 
@@ -176,7 +178,7 @@ can write a NetworkManager keyfile to `/etc/NetworkManager/system-connections/`.
 |---|---|
 | **Pure white screen** | The driver loaded but the panel isn't getting data. Check `cat /tmp/xorg_errors`, then the `fb0`/`fb1` setting in step 6. If X is fine, test touch (below). If touch never fires either, the screen is mis-seated or faulty, not a driver problem. |
 | **Does touch reach the Pi at all?** | `grep ads7846 /proc/interrupts` and tap firmly. The count must go up. If it stays 0, the board isn't talking to the Pi. |
-| **Taps in the wrong place** | `DISPLAY=:0 xinput_calibrator` over SSH, then copy the numbers into `99-calibration.conf`. |
+| **Taps in the wrong place** | Try the matrix live: `DISPLAY=:0 xinput set-prop "ADS7846 Touchscreen" "libinput Calibration Matrix" 0 -1 1 1 0 0 0 0 1`. Swap only: `0 1 0 1 0 0 0 0 1`; mirrored the other way: `0 1 0 -1 0 1 0 0 1`. Put the one that works into `99-calibration.conf`. |
 | **Image upside down / sideways** | Add `,rotate=270` (or `90`) to the `dtoverlay=` line, then recalibrate touch. |
 | **No flights shown** | Check `HOME_LAT`/`HOME_LON`, raise `RADIUS_NM`, and test `curl -sI https://opendata.adsb.fi`. At night there may simply be nothing flying. |
 | **App crashes** | Run it by hand to see the error: `DISPLAY=:0 python3 ~/flightbox/flightbox.py` |
