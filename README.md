@@ -1,0 +1,194 @@
+# FlightBox
+
+A small LED-style display that shows which plane is flying overhead right now
+(callsign, airline, route, altitude, speed, distance, aircraft type). It runs on a
+Raspberry Pi 5 with a 3.5" 480×320 SPI touchscreen, a DIY take on the FlightWall Mini.
+
+- Hardware and install: [docs/pi-setup.md](docs/pi-setup.md)
+
+**This README is written for developers and AI agents changing the code.** Read it
+fully before editing; the [Invariants](#invariants--do-not-break) section lists the
+things that have bitten us before.
+
+---
+
+## Repo layout
+
+```
+flightbox.py                  the whole app: one file, no build step
+logos/<ICAO>.png              (not in git) airline logos keyed by ICAO airline code, see "Airline logos"
+flightbox.local.example.json  template for per-device settings
+flightbox.local.json          (git-ignored) real settings on a device, e.g. location
+flightbox_personal.py         (optional, not in this repo) add-on, see "Add-ons" below
+tools/render_screens.py       headless render of every screen to PNG + timing (use after every change)
+tools/run_window.py           run in a 480x320 window on a PC with live data
+docs/pi-setup.md              Pi 5 + Waveshare (B) install, driver notes, troubleshooting
+```
+
+Runtime dependencies: Python 3.11+, `pygame` (2.x), `requests`. On the Pi they come from
+apt (`python3-pygame python3-requests`). Nothing else.
+
+## Quick start (desktop)
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install pygame requests
+.venv/bin/python tools/render_screens.py                 # renders every screen into ./shots/
+.venv/bin/python tools/run_window.py 37.7749 -122.4194   # live window at a location
+```
+
+### Airline logos
+
+Logos are third-party trademarks, so they aren't distributed in this repo, and the app
+works without them (cards then show the callsign full width). To add them, put PNGs
+named by ICAO airline code into `logos/`, e.g. from
+[sexym0nk3y/airline-logos](https://github.com/sexym0nk3y/airline-logos) (check its terms):
+
+```bash
+git clone --depth 1 https://github.com/sexym0nk3y/airline-logos /tmp/airline-logos
+mkdir -p logos && cp /tmp/airline-logos/logos/*.png logos/
+```
+
+## Architecture
+
+Everything is in `flightbox.py`, in this order:
+
+1. **Config:** UPPER_CASE constants at the top, overridden by `flightbox.local.json` if
+   present (`LOCAL_SETTINGS`, applied by `_apply_local_settings()`). JSON lists become
+   tuples where the default is a tuple. Settings are applied once at import and again
+   after the add-on loads, so add-on settings can be overridden too. Unknown keys are
+   reported.
+2. **Data: `Feed` thread.** Every `POLL_SECONDS` it calls `fetch_flights()`:
+   - adsb.fi `.../lat/{lat}/lon/{lon}/dist/{r}` (free, no key, personal non-commercial
+     use, **max 1 req/s**). The parser accepts readsb-style `ac` and dump1090-style
+     `aircraft`, so a local receiver only needs `API_URL = "http://localhost:8080/data/aircraft.json"`.
+   - Filters: has position, numeric `alt_baro` (not `"ground"`), `MIN_ALT_FT..MAX_ALT_FT`,
+     within `RADIUS_NM`. Sorted by distance, nearest `MAX_FLIGHTS` kept.
+   - Route/airline per callsign from adsbdb (`lookup_route`), cached in `route_cache`.
+     Network failures aren't cached. **adsbdb routes are often stale or wrong:** airlines
+     reuse flight numbers, e.g. a JetBlue "LAS→BOS" shown over San Francisco.
+   - Keeps a per-hex trail (`Feed.trails`, `TRAIL_POINTS`) for the map.
+   - Status string `"ok"` or `"Network error (...)"`, shown on the idle screen only when not ok.
+3. **Rendering: simulated LED matrix.** Everything draws onto `LED.surf`, a 160×106
+   surface (`GW×GH` = screen / `LED_PITCH` 3). `main` scales it ×3 and overlays the dot
+   mask from `make_grid_mask()`.
+   - Text: `LED.text()` with the 5×7 `FONT` (6 px advance; capitals, digits, punctuation,
+     plus a `HEART` glyph). `clean()` uppercases, strips accents, turns emoji hearts and
+     `<3` into `HEART`, and replaces anything else unknown with `?`. Text wider than
+     `max_w` is cut, or scrolls as a marquee when `scroll_t` is given.
+   - Flight card (`draw_flight`): airline logo top-left (`load_logo`: trims padding,
+     fits `LOGO_BOX`, lifts dark ink so it shows on black, derives a fallback colour,
+     cached), callsign in airline colour (`AIRLINE_COLORS` by ICAO prefix), FROM ─✈─ TO
+     with an aircraft sprite from `aircraft_kind()` (heavy/jet/turboprop/small/heli via
+     ADS-B category + type code), stats row, page dots.
+   - Radar map (`draw_map`): north-up, 3 rings (outer = `RADIUS_NM`), sweep, numbered
+     dots with heading and fading trail. Positions are dead-reckoned between polls
+     (`_live_position`) so planes glide.
+   - Idle scenes: the `IDLE_SCENES` tuple, signature `scene(led, status, t)`. The default
+     is `draw_idle_clock` (clock, date, stars and a passing jet).
+4. **Add-ons:** see below.
+5. **`main` loop:** 15 fps. Each frame:
+   - Read `feed` under its lock. Ask each extension for a pop-up (`take_popup`) and
+     pages (`pages`).
+   - A pop-up takes over for its duration. A tap, or `still_valid()` returning False,
+     dismisses it.
+   - Else, with no flights and no extra pages: `draw_idle()` (scene changes every
+     `IDLE_SCENE_SECONDS`, wall-clock based).
+   - Else, build a page list: cards → map (`MAP_PAGE`) → extension pages → one idle page
+     (`IDLE_IN_ROTATION`, or always when there are no flights). Durations are
+     `ROTATE_SECONDS` for cards/map, the extension's own seconds, and `IDLE_PAGE_SECONDS`
+     (`IDLE_SCENE_SECONDS` with no flights). Each time the idle page is entered
+     (`page_start` changes), the next scene plays from its start: the scene gets
+     `t - page_start`.
+   - Input: `MOUSEBUTTONDOWN` right half = next, left half = previous. Esc quits.
+
+## Add-ons
+
+`flightbox.py` executes an optional `flightbox_personal.py` sitting next to it **inside
+its own namespace** (like an `#include`), just before `main`. The add-on can use and
+override anything defined above it. Hooks:
+
+- **Settings:** define new UPPER_CASE constants. `flightbox.local.json` can override them.
+- **`IDLE_SCENES`:** replace or extend it with your own `scene(led, status, t)` functions.
+- **`EXTENSIONS`:** append an object with any of:
+  - `start()`: called once when the display starts (start background threads here;
+    never do network I/O on the render thread).
+  - `pages()`: returns a list of `(draw(led, t), seconds)` extra rotation pages, called
+    every frame, so keep it cheap.
+  - `take_popup()`: returns `None`, or `(draw(led, t, elapsed), seconds, still_valid)`
+    to take over the screen now.
+- **`RENDER_SAMPLES`:** a dict `{name: draw(led, t)}` of sample screens that
+  `tools/render_screens.py` renders, so the add-on's own pages get tested too.
+
+This keeps personal or experimental features out of the shared code. A private fork
+can carry its add-on file and still merge core updates from this repo cleanly.
+
+## Invariants / do not break
+
+- **Never block the render loop on the network.** All HTTP happens in background threads
+  (`Feed`, add-on threads). Shared state is read and written under a lock.
+- **Touch arrives as `MOUSEBUTTONDOWN` only.** Don't also handle `FINGERDOWN`, or taps
+  fire twice.
+- **Scenes read the clock from `datetime.datetime.now()`, never from `t`.** In the
+  rotation, `t` is time-since-page-start, not epoch.
+- **Everything must fit the 160×106 LED grid** and stay cheap. Current frames cost well
+  under 1 ms on a desktop CPU, and the Pi pushes 480×320 over SPI at ~30 fps. Cache
+  anything expensive (see `load_logo` and the `LED` glyph/text caches).
+- **No secrets or personal locations in the repo.** `HOME_LAT/LON` stay at the Heathrow
+  placeholder in code. Real values go in `flightbox.local.json` (git-ignored).
+- **Polite polling:** adsb.fi ≤ 1 req/s (default every 10 s).
+- **Keep the core one dependency-light file.** No new pip-only dependencies: the Pi
+  installs from apt.
+- **Keep core ↔ add-on one-way:** the core must work with no add-on present, and never
+  reference add-on names directly. Only the hooks above.
+
+## How to verify a change
+
+1. `python3 -m py_compile flightbox.py`
+2. `python3 tools/render_screens.py`. It must finish with `OK`. Look at the PNGs in
+   `shots/` for anything you touched (cards, map, every idle scene, with and without an
+   error status).
+3. For rotation/timing logic: run `main()` with `SDL_VIDEODRIVER=dummy`, monkeypatch
+   `fb.Feed` with a fake (class with `lock`, `status`, `flights`, `run()`), shorten the
+   `*_SECONDS` constants, wrap the `draw_*` / scene functions to log which page was drawn,
+   and post `pygame.QUIT` from a `threading.Timer` after a few seconds.
+4. Live: `python3 tools/run_window.py <lat> <lon>` at a busy location.
+
+## Deploying to the Pi
+
+The Pi runs it as a kiosk: console auto-login → `~/.bash_profile` → `startx` →
+`~/.xinitrc` → `exec python3 /home/pi/flightbox/flightbox.py`. X11 uses the `fbdev`
+driver on the SPI framebuffer (`/etc/X11/xorg.conf.d/99-spi-screen.conf`). Full details
+in [docs/pi-setup.md](docs/pi-setup.md).
+
+```bash
+ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo systemctl restart getty@tty1'
+```
+
+- If the Pi is unreachable but its SD card is mounted on a Linux PC (`rootfs`
+  partition), files under `/home/pi` are owned by uid 1000 and can be copied directly.
+  Keep `flightbox.local.json` intact.
+- Logs: `/tmp/xorg_errors` (X), and run `DISPLAY=:0 python3 ~/flightbox/flightbox.py` by
+  hand to see Python errors. Avoid `pkill -f <pattern>` in a remote command whose own
+  command line contains that pattern: it kills the SSH shell itself.
+- **Never run goodtft `LCD-show` scripts** on the Pi. They overwrite `config.txt` and
+  `.bash_profile`.
+
+## Ideas / backlog
+
+- **Route sanity check:** hide adsbdb routes whose origin and destination are both far
+  from the plane's position/track.
+- **Flight tracker:** given a flight number (IATA→ICAO prefix, e.g. UA→UAL), find that
+  callsign in the global feed and show a special live card.
+- Night mode (dim palette or screen off on a schedule), weather/sunset on the idle screen.
+- Run as a systemd service with restart-on-failure. Today a crash leaves the screen
+  blank until reboot.
+- Rare-plane alerts (A380, 747, military), daily stats page.
+- RTL-SDR + dump1090 local receiver.
+
+## Credits
+
+- Flight data: [adsb.fi](https://adsb.fi) open data. Routes: [adsbdb](https://www.adsbdb.com).
+- Airline logos: [sexym0nk3y/airline-logos](https://github.com/sexym0nk3y/airline-logos)
+  (third-party; check its terms before any non-personal use).
+- Inspired by [FlightTracker](https://github.com/ColinWaddell/FlightTracker) and
+  [skylight](https://github.com/cpaczek/skylight).

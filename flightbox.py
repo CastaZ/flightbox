@@ -1,0 +1,892 @@
+#!/usr/bin/env python3
+"""
+FlightBox - a FlightWall-style overhead flight display for a Raspberry Pi
+with a 3.5" (480x320) touchscreen.
+
+The screen is drawn as a simulated LED dot-matrix board (160x106 "LEDs"),
+with a pixel font, per-airline colours, the airline's logo (from the logos/
+folder, named by ICAO code e.g. logos/UAL.png) and a pixel-art icon for each
+kind of aircraft (widebody, jet, turboprop, small plane, helicopter).
+
+Data sources (free, no API key):
+  - adsb.fi open data API  -> live aircraft positions (personal, non-commercial use, max 1 req/s)
+  - adsbdb.com             -> airline + route (origin/destination) lookup
+
+Touch: tap the right half of the screen = next flight, left half = previous.
+Esc (keyboard) quits.
+
+Install:  sudo apt install python3-pygame python3-requests
+Run:      python3 flightbox.py
+"""
+import collections
+import datetime
+import json
+import math
+import os
+import threading
+import time
+import unicodedata
+
+import pygame
+import requests
+
+# ============================ CONFIG ============================
+HOME_LAT = 51.4700          # <- change to your latitude
+HOME_LON = -0.4543          # <- change to your longitude
+RADIUS_NM = 10              # search radius (nautical miles)
+MIN_ALT_FT = 300            # ignore planes on/near the ground
+MAX_ALT_FT = 45000
+MAX_FLIGHTS = 6             # how many nearby flights to cycle through
+POLL_SECONDS = 10           # how often to refresh data (keep >= 2)
+ROTATE_SECONDS = 8          # auto-advance to next flight
+SCREEN_W, SCREEN_H = 480, 320
+LED_PITCH = 3               # screen pixels per simulated LED (3 -> 160x106 LEDs)
+FULLSCREEN = True           # set False to test in a window on your PC
+USE_METRIC = False          # False = ft / mph / mi, True = m / km/h / km
+CLOCK_24H = False
+LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logos")
+LOGO_BOX = (40, 25)         # max logo size, in LEDs
+MAP_PAGE = True             # add a radar-map page after the flight cards
+TRAIL_POINTS = 8            # how many past positions to draw behind each plane
+IDLE_SCENE_SECONDS = 30     # with no planes nearby, switch idle animation this often
+IDLE_IN_ROTATION = True     # also show an idle animation between the flight pages
+IDLE_PAGE_SECONDS = 12      # how long that idle page stays up (next scene each time)
+
+# Use the public feed, or point at your own receiver later, e.g.
+# "http://localhost:8080/data/aircraft.json" (dump1090 / readsb / tar1090)
+API_URL = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}"
+ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{cs}"
+# ================================================================
+
+# Private / per-device settings (home location, add-on settings, ...) live in
+# flightbox.local.json next to this file, which git ignores. Any UPPER_CASE
+# setting can be overridden there, e.g. {"HOME_LAT": 37.77, "RADIUS_NM": 15}
+LOCAL_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flightbox.local.json")
+LOCAL_SETTINGS = {}
+if os.path.isfile(LOCAL_CONFIG):
+    with open(LOCAL_CONFIG) as _fh:
+        LOCAL_SETTINGS = json.load(_fh)
+
+
+def _apply_local_settings(warn=False):
+    """Override UPPER_CASE settings from flightbox.local.json (runs again after add-ons load)."""
+    g = globals()
+    for k, v in LOCAL_SETTINGS.items():
+        if k.isupper() and k in g:
+            g[k] = tuple(v) if isinstance(g[k], tuple) else v
+        elif warn:
+            print(f"flightbox.local.json: ignoring unknown setting {k!r}")
+
+
+_apply_local_settings()
+
+GW, GH = SCREEN_W // LED_PITCH, SCREEN_H // LED_PITCH   # LED grid size
+
+# LED colours
+OFF = (16, 18, 26)           # unlit LED glow
+WHITE = (235, 235, 240)
+GREY = (140, 146, 165)
+DIM = (70, 76, 95)
+RULE = (34, 38, 52)
+AMBER = (255, 170, 0)
+GREEN = (70, 255, 120)
+CYAN = (0, 215, 255)
+PINK = (255, 90, 200)
+
+# Callsign prefix -> airline colour (brand-ish, brightened for LEDs)
+AIRLINE_COLORS = {
+    "UAL": (60, 130, 255), "DAL": (240, 50, 70), "AAL": (150, 190, 240), "ENY": (150, 190, 240),
+    "SWA": (255, 190, 0), "ASA": (0, 200, 190), "QXE": (0, 200, 190), "JBU": (70, 120, 255),
+    "SKW": (90, 150, 255), "FFT": (60, 210, 90), "NKS": (255, 230, 0), "HAL": (190, 90, 255),
+    "ACA": (240, 40, 50), "WJA": (0, 170, 200), "BAW": (220, 60, 80), "VIR": (240, 30, 60),
+    "EZY": (255, 120, 0), "RYR": (240, 200, 0), "DLH": (255, 190, 0), "AFR": (60, 110, 255),
+    "KLM": (0, 170, 240), "UAE": (240, 40, 40), "QTR": (200, 40, 120), "ETD": (220, 180, 110),
+    "SIA": (255, 180, 40), "CPA": (0, 190, 150), "ANA": (40, 120, 255), "JAL": (240, 40, 40),
+    "QFA": (240, 40, 40), "FDX": (150, 80, 255), "UPS": (220, 160, 50), "AAY": (90, 140, 255),
+}
+
+session = requests.Session()
+session.headers["User-Agent"] = "FlightBox/2.0 (personal flight display)"
+
+
+# ---------------------------- data ----------------------------
+def haversine_mi(lat1, lon1, lat2, lon2):
+    r = 3958.8
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+route_cache = {}
+
+
+def lookup_route(callsign):
+    """Return route dict or None. Cached per callsign."""
+    if not callsign:
+        return None
+    if callsign in route_cache:
+        return route_cache[callsign]
+    try:
+        resp = session.get(ROUTE_URL.format(cs=callsign), timeout=8)
+    except requests.RequestException:
+        return None  # network hiccup: don't cache, try again next poll
+    route = None
+    if resp.status_code == 200:
+        body = resp.json().get("response")
+        fr = body.get("flightroute") if isinstance(body, dict) else None
+        if fr:
+            o = fr.get("origin") or {}
+            d = fr.get("destination") or {}
+            route = {
+                "airline": (fr.get("airline") or {}).get("name", ""),
+                "from_code": o.get("iata_code") or o.get("icao_code") or "???",
+                "from_city": o.get("municipality") or o.get("name") or "",
+                "to_code": d.get("iata_code") or d.get("icao_code") or "???",
+                "to_city": d.get("municipality") or d.get("name") or "",
+            }
+    route_cache[callsign] = route
+    return route
+
+
+def fetch_flights():
+    url = API_URL.format(lat=HOME_LAT, lon=HOME_LON, r=RADIUS_NM)
+    resp = session.get(url, timeout=10)
+    resp.raise_for_status()
+    data = resp.json()
+    planes = data.get("ac") or data.get("aircraft") or []
+    out = []
+    for p in planes:
+        lat, lon, alt = p.get("lat"), p.get("lon"), p.get("alt_baro")
+        if lat is None or lon is None or not isinstance(alt, (int, float)):
+            continue  # no position, or alt_baro == "ground"
+        if not MIN_ALT_FT <= alt <= MAX_ALT_FT:
+            continue
+        dist = haversine_mi(HOME_LAT, HOME_LON, lat, lon)
+        if dist > RADIUS_NM * 1.15078:
+            continue  # local receivers return everything they hear
+        cs = (p.get("flight") or "").strip()
+        out.append({
+            "callsign": cs or p.get("r") or p.get("hex", "").upper(),
+            "raw_callsign": cs,
+            "reg": p.get("r") or "",
+            "type": p.get("desc") or p.get("t") or "",
+            "type_code": (p.get("t") or "").upper(),
+            "category": (p.get("category") or "").upper(),
+            "alt": alt,
+            "gs": p.get("gs") or 0,
+            "dist": dist,
+            "hex": p.get("hex", ""),
+            "lat": lat,
+            "lon": lon,
+            "track": p.get("track"),
+            "fix_time": time.time() - float(p.get("seen_pos") or 0),
+        })
+    out.sort(key=lambda f: f["dist"])
+    out = out[:MAX_FLIGHTS]
+    for f in out:
+        f["route"] = lookup_route(f["raw_callsign"])
+    return out
+
+
+class Feed:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.flights = []
+        self.trails = {}   # hex -> recent (lat, lon) positions, for the map
+        self.status = "Loading flights..."
+
+    def run(self):
+        while True:
+            try:
+                flights = fetch_flights()
+                with self.lock:
+                    seen = set()
+                    for f in flights:
+                        tr = self.trails.setdefault(f["hex"], collections.deque(maxlen=TRAIL_POINTS))
+                        if not tr or tr[-1] != (f["lat"], f["lon"]):
+                            tr.append((f["lat"], f["lon"]))
+                        f["trail"] = list(tr)
+                        seen.add(f["hex"])
+                    for h in list(self.trails):
+                        if h not in seen:
+                            del self.trails[h]
+                    self.flights = flights
+                    self.status = "ok"
+            except Exception as e:  # keep running whatever happens
+                with self.lock:
+                    self.status = f"Network error ({type(e).__name__})"
+            time.sleep(POLL_SECONDS)
+
+
+
+# ---------------------- aircraft classes ----------------------
+HELI_TYPES = {
+    "R22", "R44", "R66", "B06", "B407", "B412", "B429", "B505", "EC20", "EC30", "EC35",
+    "EC45", "EC55", "EC75", "AS50", "AS55", "AS65", "AS32", "A109", "A119", "A139",
+    "A169", "H160", "S76", "S92", "H60", "UH60", "MD52", "MD60", "BK17", "EH10",
+}
+HEAVY_PREFIXES = ("A30", "A310", "A33", "A34", "A35", "A38", "B74", "B76", "B77", "B78",
+                  "MD11", "DC10", "IL96", "C17", "C5M")
+TURBOPROP_TYPES = {
+    "AT43", "AT45", "AT46", "AT72", "AT75", "AT76", "DH8A", "DH8B", "DH8C", "DH8D", "DHC6",
+    "SF34", "JS31", "JS32", "JS41", "E120", "B190", "PC12", "C208", "BE20", "BE30", "BE35",
+    "SW4", "D328", "F50", "C130", "AN26", "L410", "P180", "PC24",
+}
+SMALL_PREFIXES = ("C1", "C2", "C3", "PA", "SR2", "DA4", "DA2", "BE3", "M20", "P28", "GLID")
+
+
+def aircraft_kind(f):
+    t, cat = f.get("type_code", ""), f.get("category", "")
+    desc = (f.get("type") or "").upper()
+    if cat == "A7" or t in HELI_TYPES or "HELICOPTER" in desc or "COPTER" in desc:
+        return "heli"
+    if cat == "A5" or t.startswith(HEAVY_PREFIXES):
+        return "heavy"
+    if t in TURBOPROP_TYPES:
+        return "turboprop"
+    if cat in ("A1", "B1", "B4") or t.startswith(SMALL_PREFIXES):
+        return "small"
+    return "jet"
+
+
+# ---------------- pixel-art sprites (20 x 12 LEDs) ----------------
+# A = airline colour, W = white body, Y = windows, G = grey, R = red light
+SPRITES = {
+    "jet": [[
+        "A",
+        "AA",
+        "AAA",
+        "AAWWWWWWWWWWWWWW",
+        "AWWYWYWYWYWYWYWWYYW",
+        "WWWWWWWWWWWWWWWWWWWW",
+        ".AAAAAAAAAAAAAAAAAA",
+        "......GGGGG",
+        ".......GGG",
+    ]],
+    "heavy": [[
+        "AA",
+        "AAA",
+        "AAAA",
+        "AAAAWWWWWWWWWWWWWW",
+        "WWWWWWWWWWWWWWWWWWW",
+        "WWWYWYWYWYWYWYWYWYYW",
+        "WWWWWWWWWWWWWWWWWWWW",
+        ".AAAAAAAAAAAAAAAAAAA",
+        "..WWWWWWWWWWWWWWWWW",
+        "....GGGG..GGGG",
+        "....GGGG..GGGG",
+    ]],
+    "turboprop": [
+        [
+            "A",
+            "AA....GGGGGGGGG",
+            "AA.......GGGG.G",
+            "AWWWWWWWWWWWWWW.G",
+            "WWYWYWYWYWYWYWWYYW",
+            "WWWWWWWWWWWWWWWWWWW",
+            ".AAAAAAAAAAAAAAAAA",
+            "........G....G",
+        ],
+        [
+            "A",
+            "AA....GGGGGGGGG.G",
+            "AA.......GGGG",
+            "AWWWWWWWWWWWWWW",
+            "WWYWYWYWYWYWYWWYYW",
+            "WWWWWWWWWWWWWWWWWWW",
+            ".AAAAAAAAAAAAAAAAA",
+            "........G....G",
+        ],
+    ],
+    "small": [
+        [
+            "",
+            ".....GGGGGGGGGGG",
+            "A.........WYYW",
+            "AA.......WWYYYW....G",
+            "AWWWWWWWWWWWWWWWW..G",
+            ".WWAAAAAAAAAAAAAWWW",
+            ".........G....G",
+            "........GGG..GGG",
+        ],
+        [
+            "",
+            ".....GGGGGGGGGGG",
+            "A.........WYYW.....G",
+            "AA.......WWYYYW",
+            "AWWWWWWWWWWWWWWWW",
+            ".WWAAAAAAAAAAAAAWWWG",
+            ".........G....G",
+            "........GGG..GGG",
+        ],
+    ],
+    "heli": [
+        [
+            "GGGGGGGGGGGGGGGGGGG",
+            ".........G",
+            "........WWWWWW",
+            "AAAAAAAWWWWWWYYYW",
+            "A.....WWWWWWWWYYYW",
+            "A......WWWWWWWWWW",
+            ".......G.......G",
+            "......GGGGGGGGGGGG",
+        ],
+        [
+            "....GGGGGGGGGGG",
+            ".........G",
+            "........WWWWWW",
+            "AAAAAAAWWWWWWYYYW",
+            "A.....WWWWWWWWYYYW",
+            "A......WWWWWWWWWW",
+            ".......G.......G",
+            "......GGGGGGGGGGGG",
+        ],
+    ],
+}
+SPRITE_W = 20
+
+# ------------------------ 5x7 LED font ------------------------
+FONT = {
+    "A": ".###.#...##...#######...##...##...#", "B": "####.#...##...#####.#...##...#####.",
+    "C": ".###.#...##....#....#....#...#.###.", "D": "####.#...##...##...##...##...#####.",
+    "E": "######....#....####.#....#....#####", "F": "######....#....####.#....#....#....",
+    "G": ".###.#...##....#.####...##...#.####", "H": "#...##...##...#######...##...##...#",
+    "I": ".###...#....#....#....#....#...###.", "J": "..###...#....#....#....#.#..#..##..",
+    "K": "#...##..#.#.#..##...#.#..#..#.#...#", "L": "#....#....#....#....#....#....#####",
+    "M": "#...###.###.#.##.#.##...##...##...#", "N": "#...##...###..##.#.##..###...##...#",
+    "O": ".###.#...##...##...##...##...#.###.", "P": "####.#...##...#####.#....#....#....",
+    "Q": ".###.#...##...##...##.#.##..#..##.#", "R": "####.#...##...#####.#.#..#..#.#...#",
+    "S": ".#####....#.....###.....#....#####.", "T": "#####..#....#....#....#....#....#..",
+    "U": "#...##...##...##...##...##...#.###.", "V": "#...##...##...##...##...#.#.#...#..",
+    "W": "#...##...##...##.#.##.#.##.#.#.#.#.", "X": "#...##...#.#.#...#...#.#.#...##...#",
+    "Y": "#...##...#.#.#...#....#....#....#..", "Z": "#####....#...#...#...#...#....#####",
+    "0": ".###.#...##..###.#.###..##...#.###.", "1": "..#...##....#....#....#....#...###.",
+    "2": ".###.#...#....#...#...#...#...#####", "3": "#####...#...#.....#.....##...#.###.",
+    "4": "...#...##..#.#.#..#.#####...#....#.", "5": "######....####.....#....##...#.###.",
+    "6": "..##..#...#....####.#...##...#.###.", "7": "#####....#...#...#...#....#....#...",
+    "8": ".###.#...##...#.###.#...##...#.###.", "9": ".###.#...##...#.####....#...#..##..",
+    " ": "." * 35, "-": "...............#####...............",
+    ".": "." * 25 + ".##...##..", ",": "." * 20 + ".##....#...#...",
+    ":": ".....##...##.........##...##.......", "/": ".....#...#...#...#...#....#........",
+    "'": "..#....#...#.......................", "&": ".##..#..#.#.#...#...#.#.##..#..##.#",
+    "(": "...#...#...#....#....#.....#.....#.", ")": ".#.....#.....#....#....#...#...#...",
+    "?": ".###.#...#....#...#...#.........#..", ">": ".#.....#.....#.....#...#...#...#...",
+    "+": ".......#....#..#####..#....#.......", "!": "..#....#....#....#....#.........#..",
+    "%": "##...##..#...#...#...#...#..##...##",
+}
+
+
+HEART = "\x01"   # font slot for a little heart
+FONT.update({k: "".join(rows) for k, rows in {   # extra glyphs, 7 rows of 5
+    HEART: (".....", ".#.#.", "#####", "#####", ".###.", "..#..", "....."),
+    "<": ("...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#."),
+    ";": (".....", "..#..", ".....", ".....", "..#..", "..#..", ".#..."),
+    '"': (".#.#.", ".#.#.", ".....", ".....", ".....", ".....", "....."),
+    "=": (".....", ".....", "#####", ".....", "#####", ".....", "....."),
+    "*": (".....", "#.#.#", ".###.", "#####", ".###.", "#.#.#", "....."),
+    "#": (".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#."),
+    "@": (".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".###."),
+    "_": (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
+}.items()})
+_HEART_MARKS = ("<3", "❤️", "❤", "♥", "\U0001F495", "\U0001F496",
+                "\U0001F497", "\U0001F493", "\U0001F49E", "\U0001F498", "\U0001F49D",
+                "\U0001F60D", "\U0001F970", "\U0001F618", "\U0001F9E1", "\U0001F49C",
+                "\U0001F499", "\U0001F49A", "\U0001F49B", "\U0001F90D", "\U0001F5A4")
+
+
+def clean(text):
+    """Upper-case, strip accents, replace anything the font can't draw."""
+    text = str(text)
+    for mark in _HEART_MARKS:            # emoji / <3 hearts -> LED heart
+        text = text.replace(mark, HEART)
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return "".join(c if c in FONT else "?" for c in text.upper())
+
+
+# ------------------------ LED renderer ------------------------
+class LED:
+    def __init__(self):
+        self.surf = pygame.Surface((GW, GH))
+        self._glyphs, self._texts, self._sprites = {}, {}, {}
+
+    def clear(self):
+        self.surf.fill(OFF)
+
+    def glyph(self, ch, color):
+        key = (ch, color)
+        if key not in self._glyphs:
+            g = pygame.Surface((5, 7), pygame.SRCALPHA)
+            for i, bit in enumerate(FONT[ch]):
+                if bit == "#":
+                    g.set_at((i % 5, i // 5), color)
+            self._glyphs[key] = g
+        return self._glyphs[key]
+
+    def text_surf(self, text, color, scale=1):
+        key = (text, color, scale)
+        if key not in self._texts:
+            if len(self._texts) > 400:
+                self._texts.clear()
+            w = max(1, len(text) * 6 - 1)
+            s = pygame.Surface((w, 7), pygame.SRCALPHA)
+            for i, ch in enumerate(text):
+                s.blit(self.glyph(ch, color), (i * 6, 0))
+            if scale > 1:
+                s = pygame.transform.scale(s, (w * scale, 7 * scale))
+            self._texts[key] = s
+        return self._texts[key]
+
+    def text(self, text, x, y, color, scale=1, align="left", max_w=None, scroll_t=None):
+        """Draw text. If it is wider than max_w it scrolls (marquee) or is cut."""
+        text = clean(text)
+        s = self.text_surf(text, color, scale)
+        w = s.get_width()
+        if max_w is not None and w > max_w:
+            if scroll_t is not None:  # marquee
+                if align == "right":
+                    x -= max_w
+                gap = 18 * scale
+                off = int(scroll_t * 14) % (w + gap)
+                self.surf.set_clip(pygame.Rect(x, y, max_w, s.get_height()))
+                self.surf.blit(s, (x - off, y))
+                self.surf.blit(s, (x - off + w + gap, y))
+                self.surf.set_clip(None)
+                return max_w
+            n = max(0, (max_w + scale) // (6 * scale))
+            s = self.text_surf(text[:n], color, scale)
+            w = s.get_width()
+        if align == "center":
+            x -= w // 2
+        elif align == "right":
+            x -= w
+        self.surf.blit(s, (x, y))
+        return w
+
+    def sprite(self, kind, color, x, y, frame=0, scale=1):
+        frames = SPRITES[kind]
+        rows = frames[frame % len(frames)]
+        key = (kind, color, frame % len(frames), scale)
+        if key not in self._sprites:
+            pal = {"A": color, "W": WHITE, "Y": (255, 210, 90), "G": GREY, "R": (255, 40, 40)}
+            s = pygame.Surface((SPRITE_W, 12), pygame.SRCALPHA)
+            for ry, row in enumerate(rows):
+                for rx, c in enumerate(row[:SPRITE_W]):
+                    if c in pal:
+                        s.set_at((rx, ry), pal[c])
+            if scale > 1:
+                s = pygame.transform.scale(s, (SPRITE_W * scale, 12 * scale))
+            self._sprites[key] = s
+        self.surf.blit(self._sprites[key], (x, y))
+
+    def hline(self, x1, x2, y, color):
+        pygame.draw.line(self.surf, color, (x1, y), (x2, y))
+
+
+def make_grid_mask():
+    """Black mask with a transparent hole for each LED, giving the dot-matrix look."""
+    p = LED_PITCH
+    mask = pygame.Surface((GW * p, GH * p), pygame.SRCALPHA)
+    mask.fill((0, 0, 0, 255))
+    d = max(1, p - 1)
+    for gy in range(GH):
+        for gx in range(GW):
+            mask.fill((0, 0, 0, 0), (gx * p, gy * p, d, d))
+            if d >= 3:  # round the corners on bigger LEDs
+                for cx, cy in ((0, 0), (d - 1, 0), (0, d - 1), (d - 1, d - 1)):
+                    mask.set_at((gx * p + cx, gy * p + cy), (0, 0, 0, 255))
+    return mask
+
+
+# --------------------------- logos ----------------------------
+_logo_cache = {}
+
+
+def _is_airline_code(code):
+    return len(code) == 3 and code.isalpha()
+
+
+def load_logo(code):
+    """Return (LED-sized logo surface, main colour) for an ICAO airline code,
+    or (None, None) if there is no logo file. Results are cached."""
+    if code in _logo_cache:
+        return _logo_cache[code]
+    result = (None, None)
+    path = os.path.join(LOGO_DIR, f"{code}.png")
+    if _is_airline_code(code) and os.path.isfile(path):
+        try:
+            result = _prepare_logo(pygame.image.load(path))
+        except (pygame.error, ValueError):
+            pass
+    _logo_cache[code] = result
+    return result
+
+
+def _prepare_logo(img):
+    if pygame.display.get_surface():
+        img = img.convert_alpha()
+    elif img.get_bitsize() != 32:
+        rgba = pygame.Surface(img.get_size(), pygame.SRCALPHA)
+        rgba.blit(img, (0, 0))
+        img = rgba
+    # work on a smaller copy: fast, and plenty of detail for an LED board
+    w, h = img.get_size()
+    k = min(1.0, 200 / max(w, h))
+    img = pygame.transform.smoothscale(img, (max(1, int(w * k)), max(1, int(h * k))))
+    w, h = img.get_size()
+
+    # images without transparency: treat the corner (background) colour as transparent
+    corner = img.get_at((0, 0))
+    if corner.a == 255:
+        for y in range(h):
+            for x in range(w):
+                c = img.get_at((x, y))
+                if abs(c.r - corner.r) + abs(c.g - corner.g) + abs(c.b - corner.b) < 60:
+                    img.set_at((x, y), (0, 0, 0, 0))
+
+    # trim empty padding, then fit into the logo box
+    box = img.get_bounding_rect(min_alpha=40)
+    if box.w == 0 or box.h == 0:
+        return (None, None)
+    img = img.subsurface(box).copy()
+    bw, bh = LOGO_BOX
+    k = min(bw / box.w, bh / box.h)
+    lw, lh = max(1, round(box.w * k)), max(1, round(box.h * k))
+    img = pygame.transform.smoothscale(img, (lw, lh))
+
+    # make it LED friendly: solid dots, dark ink lifted so it shows on black
+    out = pygame.Surface((lw, lh), pygame.SRCALPHA)
+    sat_sum, sat_n = [0, 0, 0], 0
+    for y in range(lh):
+        for x in range(lw):
+            c = img.get_at((x, y))
+            if c.a < 110:
+                continue
+            col = pygame.Color(c.r, c.g, c.b)
+            hh, ss, vv, _ = col.hsva
+            if vv < 45 and ss < 40:          # black / grey ink -> white
+                col.hsva = (0, 0, 92, 100)
+            elif vv < 80:                    # dark colour -> brighter version
+                col.hsva = (hh, ss, 80 + vv / 5, 100)
+                hh, ss, vv, _ = col.hsva
+            if ss > 45 and vv > 50:
+                sat_sum[0] += col.r; sat_sum[1] += col.g; sat_sum[2] += col.b; sat_n += 1
+            out.set_at((x, y), (col.r, col.g, col.b, 255))
+
+    main = None
+    if sat_n:
+        main = pygame.Color(*(v // sat_n for v in sat_sum))
+        hh, ss, vv, _ = main.hsva
+        main.hsva = (hh, min(100, ss + 10), max(vv, 90), 100)
+        main = (main.r, main.g, main.b)
+    return (out, main)
+
+
+# -------------------------- screens ---------------------------
+def airline_color(f):
+    code = f.get("raw_callsign", "")[:3]
+    if code in AIRLINE_COLORS:
+        return AIRLINE_COLORS[code]
+    _, logo_color = load_logo(code)
+    return logo_color or AMBER
+
+
+def fmt_stats(f):
+    if USE_METRIC:
+        return (f"{round(f['alt'] * 0.3048):,}M",
+                f"{round(f['gs'] * 1.852)}KMH",
+                f"{f['dist'] * 1.609:.1f}KM")
+    return (f"{int(f['alt']):,}FT",
+            f"{round(f['gs'] * 1.15078)}MPH",
+            f"{f['dist']:.1f}MI")
+
+
+def draw_flight(led, f, i, n, t):
+    led.clear()
+    r = f.get("route") or {}
+    color = airline_color(f)
+    kind = aircraft_kind(f)
+
+    # Header: airline logo (if we have one), callsign, airline name
+    logo, _ = load_logo(f.get("raw_callsign", "")[:3])
+    tx = 2
+    if logo is not None:
+        bw, bh = LOGO_BOX
+        led.surf.blit(logo, (2 + (bw - logo.get_width()) // 2, 2 + (bh - logo.get_height()) // 2))
+        tx = 2 + bw + 5
+    led.text(f["callsign"], tx, 3, color, scale=2, max_w=GW - tx - 2)
+    airline = r.get("airline") or f["reg"] or "UNKNOWN AIRLINE"
+    led.text(airline, tx, 20, WHITE, max_w=GW - tx - 2, scroll_t=t)
+    led.hline(2, GW - 3, 30, RULE)
+
+    # Route: FROM --- [plane icon] ---> TO
+    y = 37
+    fw = led.text(r.get("from_code", "---"), 4, y, WHITE, scale=2)
+    tw = led.text(r.get("to_code", "---"), GW - 4, y, WHITE, scale=2, align="right")
+    x1, x2 = 4 + fw + 4, GW - 4 - tw - 4
+    pw = SPRITE_W * 2
+    px = (x1 + x2) // 2 - pw // 2
+    rows = len(SPRITES[kind][0])
+    led.sprite(kind, color, px, y + 7 - rows, frame=int(t * 6), scale=2)
+    phase = int(t * 8) % 4
+    for x in list(range(x1, px - 2)) + list(range(px + pw + 2, x2 - 3)):   # marching dashes
+        if (x - phase) % 4 < 2:
+            led.hline(x, x, y + 6, AMBER)
+            led.hline(x, x, y + 7, AMBER)
+    for k in range(4):                   # arrow head
+        pygame.draw.line(led.surf, AMBER, (x2 - 3 + k, y + 3 + k), (x2 - 3 + k, y + 10 - k))
+    if r:
+        led.text(r.get("from_city", ""), 4, 57, GREY, max_w=60, scroll_t=t)
+        led.text(r.get("to_city", ""), GW - 4, 57, GREY, align="right", max_w=60, scroll_t=t)
+    else:
+        led.text("NO ROUTE", GW // 2, 57, DIM, align="center")
+    led.hline(2, GW - 3, 66, RULE)
+
+    # Stats
+    col = (GW - 4) // 3
+    for k, (label, value, c) in enumerate(zip(("ALT", "SPD", "DIST"), fmt_stats(f),
+                                              (GREEN, CYAN, PINK))):
+        cx = 2 + col * k + col // 2
+        led.text(label, cx, 70, DIM, align="center")
+        led.text(value, cx, 79, c, align="center", max_w=col - 2)
+    led.hline(2, GW - 3, 89, RULE)
+
+    # Aircraft type
+    typ = f["type"] or "AIRCRAFT TYPE UNKNOWN"
+    if led.text_surf(clean(typ), AMBER).get_width() <= GW - 8:
+        led.text(typ, GW // 2, 93, AMBER, align="center")
+    else:
+        led.text(typ, 4, 93, AMBER, max_w=GW - 8, scroll_t=t)
+
+    # page dots: which of the nearby flights this is
+    if n > 1:
+        x0 = GW // 2 - (n * 4 - 2) // 2
+        for k in range(n):
+            pygame.draw.rect(led.surf, WHITE if k == i else DIM, (x0 + k * 4, 103, 2, 2))
+
+
+def _project(lat, lon, cx, cy, radius):
+    """lat/lon -> LED x/y on the radar (north up)."""
+    dx = (lon - HOME_LON) * 60 * math.cos(math.radians(HOME_LAT))   # nautical miles
+    dy = (lat - HOME_LAT) * 60
+    return cx + dx / RADIUS_NM * radius, cy - dy / RADIUS_NM * radius
+
+
+def _live_position(f, t):
+    """Dead-reckon from the last fix so planes glide between 10 s updates."""
+    lat, lon, trk = f["lat"], f["lon"], f.get("track")
+    if trk is None or not f.get("gs"):
+        return lat, lon
+    dt = min(max(0.0, t - f.get("fix_time", t)), POLL_SECONDS * 3)
+    nm = f["gs"] * dt / 3600
+    lat += nm * math.cos(math.radians(trk)) / 60
+    lon += nm * math.sin(math.radians(trk)) / (60 * math.cos(math.radians(lat)))
+    return lat, lon
+
+
+def draw_map(led, flights, page_i, n_pages, t):
+    led.clear()
+    cx, cy, R = 52, 52, 49
+    s = led.surf
+
+    # range rings (dotted) + north marker
+    for frac in (1 / 3, 2 / 3, 1.0):
+        rr = R * frac
+        steps = int(2 * math.pi * rr / 3)
+        for k in range(steps):
+            a = 2 * math.pi * k / steps
+            s.set_at((round(cx + rr * math.cos(a)), round(cy + rr * math.sin(a))),
+                     (52, 58, 76) if frac < 1 else (80, 86, 108))
+    led.text("N", cx, 0, GREY, align="center")
+    ring_mi = RADIUS_NM * 1.15078 / 3
+    led.text(f"{ring_mi:.0f}MI" if not USE_METRIC else f"{ring_mi * 1.609:.0f}KM",
+             2, GH - 8, DIM)
+
+    # radar sweep with a fading tail
+    sweep = (t * 0.6) % (2 * math.pi)
+    for k in range(10):
+        a = sweep - k * 0.06
+        shade = (0, max(30, 200 - k * 18), max(20, 90 - k * 7))
+        pygame.draw.line(s, shade, (cx, cy), (round(cx + R * math.sin(a)), round(cy - R * math.cos(a))))
+
+    # home
+    pygame.draw.rect(s, WHITE if int(t * 2) % 2 else GREY, (cx - 1, cy - 1, 3, 3))
+
+    # planes: trail, body, heading nose, number label
+    s.set_clip(pygame.Rect(0, 0, cx + R + 2, GH))
+    for num, f in enumerate(flights, 1):
+        color = airline_color(f)
+        for j, (la, lo) in enumerate(f.get("trail", [])[:-1]):
+            tx, ty = _project(la, lo, cx, cy, R)
+            fade = 0.35 + 0.55 * j / max(1, TRAIL_POINTS)
+            s.set_at((round(tx), round(ty)), tuple(int(c * fade) for c in color))
+        lat, lon = _live_position(f, t)
+        x, y = _project(lat, lon, cx, cy, R)
+        x, y = round(x), round(y)
+        if f.get("track") is not None:
+            a = math.radians(f["track"])
+            for d in (2, 3, 4, 5):
+                s.set_at((round(x + d * math.sin(a)), round(y - d * math.cos(a))), WHITE)
+        pygame.draw.rect(s, color, (x - 1, y - 1, 3, 3))
+        led.text(str(num), x + 3, y + 2, WHITE)
+    s.set_clip(None)
+
+    # side list: number, callsign (airline colour), altitude
+    lx = cx + R + 6
+    if not flights:
+        led.text("NO", lx, 40, DIM)
+        led.text("TRAFFIC", lx, 49, DIM)
+    for num, f in enumerate(flights[:6], 1):
+        y = 2 + (num - 1) * 17
+        led.text(str(num), lx, y, WHITE)
+        led.text(f["callsign"], lx + 7, y, airline_color(f), max_w=GW - lx - 8)
+        alt = f"{round(f['alt'] * 0.3048)}M" if USE_METRIC else f"{int(f['alt'])}FT"
+        led.text(alt, lx + 7, y + 8, GREY, max_w=GW - lx - 8)
+
+    if n_pages > 1:
+        x0 = lx + (GW - lx) // 2 - (n_pages * 4 - 2) // 2
+        for k in range(n_pages):
+            pygame.draw.rect(s, WHITE if k == page_i else DIM, (x0 + k * 4, 103, 2, 2))
+
+
+
+
+# ------------------------ idle screen -------------------------
+_CLOCK_STARS = [((i * 53 + 17) % GW, (i * 29 + 7) % 34, i) for i in range(22)]
+
+
+def draw_idle_clock(led, status, t):
+    """Default idle screen: clock and date under a starry sky, a jet drifting across."""
+    led.clear()
+    s = led.surf
+    for x, y, i in _CLOCK_STARS:                       # twinkling stars
+        v = 40 + int(35 * (1 + math.sin(t * 1.5 + i * 1.7)) / 2)
+        s.set_at((x, y), (v, v, v + 20))
+    span = GW + SPRITE_W * 2 + 60                      # a jet with a contrail
+    px = int(t * 7) % span - SPRITE_W * 2 - 20
+    for k in range(1, 30):
+        v = max(0, 70 - k * 2)
+        s.set_at((px - k, 16 + (k // 9)), (v, v, v + 10))
+    led.sprite("jet", GREY, px, 10, frame=int(t * 6))
+
+    now = datetime.datetime.now()
+    hhmm = now.strftime("%H:%M") if CLOCK_24H else now.strftime("%I:%M").lstrip("0")
+    led.text(hhmm, GW // 2 - (0 if CLOCK_24H else 7), 40, WHITE, scale=3, align="center")
+    if not CLOCK_24H:
+        x = GW // 2 - 7 + len(hhmm) * 9 + 3
+        led.text(now.strftime("%p"), x, 54, GREY)
+    led.text(now.strftime("%A %b %d"), GW // 2, 72, AMBER, align="center")
+    led.text("NO PLANES OVERHEAD" if status == "ok" else status, GW // 2, 90,
+             DIM, align="center", max_w=GW - 8, scroll_t=t)
+
+
+IDLE_SCENES = (draw_idle_clock,)   # an add-on may replace this with its own scenes
+
+
+def draw_idle(led, status, t):
+    """No planes nearby: rotate through the idle scenes."""
+    IDLE_SCENES[int(t // IDLE_SCENE_SECONDS) % len(IDLE_SCENES)](led, status, t)
+
+
+# ------------------------- add-ons ----------------------------
+# An optional add-on file, flightbox_personal.py next to this one, is executed inside
+# this module's namespace (like an #include), so it can use everything above and
+# override anything. It can:
+#   - define its own UPPER_CASE settings (flightbox.local.json can override them too)
+#   - replace IDLE_SCENES with its own scenes
+#   - append extension objects to EXTENSIONS. Each may define:
+#       start()       called once when the display starts (start threads here)
+#       pages()       -> list of (draw(led, t), seconds) extra pages for the rotation
+#       take_popup()  -> None, or (draw(led, t, elapsed), seconds, still_valid()) to
+#                        take over the screen right now (a tap dismisses it)
+EXTENSIONS = []
+ADDON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flightbox_personal.py")
+if os.path.isfile(ADDON_FILE):
+    with open(ADDON_FILE) as _fh:
+        exec(compile(_fh.read(), ADDON_FILE, "exec"), globals())
+_apply_local_settings(warn=True)   # again, so add-on settings can be overridden too
+
+
+# --------------------------- main -----------------------------
+def main():
+    pygame.init()
+    flags = pygame.FULLSCREEN if FULLSCREEN else 0
+    screen = pygame.display.set_mode((SCREEN_W, SCREEN_H), flags)
+    pygame.display.set_caption("FlightBox")
+    pygame.mouse.set_visible(not FULLSCREEN)
+
+    led = LED()
+    mask = make_grid_mask()
+    ox, oy = (SCREEN_W - GW * LED_PITCH) // 2, (SCREEN_H - GH * LED_PITCH) // 2
+
+    feed = Feed()
+    threading.Thread(target=feed.run, daemon=True).start()
+    for ext in EXTENSIONS:
+        if hasattr(ext, "start"):
+            ext.start()
+
+    idx, page_start = 0, time.time()
+    idle_turn, idle_for = -1, None   # idle scene shown, and the page_start it was picked for
+    popup = None                     # (draw, seconds, still_valid, started) while one takes over
+    clock = pygame.time.Clock()
+    while True:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                pygame.quit()
+                return
+            if ev.type == pygame.MOUSEBUTTONDOWN:  # touch arrives as a mouse click
+                if popup:
+                    popup = None                   # tap dismisses a pop-up
+                else:
+                    idx += 1 if ev.pos[0] > SCREEN_W // 2 else -1
+                page_start = time.time()
+
+        with feed.lock:
+            flights, status = list(feed.flights), feed.status
+        t = time.time()
+        for ext in EXTENSIONS:
+            new = ext.take_popup() if hasattr(ext, "take_popup") else None
+            if new:
+                popup = (*new, t)
+        if popup and (t - popup[3] > popup[1] or not popup[2]()):
+            popup, page_start = None, t            # pop-up over, or no longer valid
+        extra = [p for ext in EXTENSIONS if hasattr(ext, "pages") for p in ext.pages()]
+
+        if popup:
+            popup[0](led, t, t - popup[3])
+        elif not flights and not extra:
+            draw_idle(led, status, t)              # nothing to show: idle scenes only
+        else:
+            # rotation: flight cards, radar map, add-on pages, one idle scene
+            pages = [("card", f, ROTATE_SECONDS) for f in flights]
+            if flights and MAP_PAGE:
+                pages.append(("map", None, ROTATE_SECONDS))
+            pages += [("extra", draw, secs) for draw, secs in extra]
+            if IDLE_IN_ROTATION or not flights:
+                pages.append(("idle", None, IDLE_PAGE_SECONDS if flights else IDLE_SCENE_SECONDS))
+            idx %= len(pages)
+            if t - page_start > pages[idx][2]:
+                idx = (idx + 1) % len(pages)
+                page_start = t
+            kind, obj, _ = pages[idx]
+            if kind == "card":
+                draw_flight(led, obj, idx, len(pages), t)
+            elif kind == "map":
+                draw_map(led, flights, idx, len(pages), t)
+            elif kind == "extra":
+                obj(led, t)
+            else:
+                if idle_for != page_start:         # just arrived: next scene, from its start
+                    idle_turn = (idle_turn + 1) % len(IDLE_SCENES)
+                    idle_for = page_start
+                IDLE_SCENES[idle_turn](led, status, t - page_start)
+
+        screen.fill((0, 0, 0))
+        screen.blit(pygame.transform.scale(led.surf, (GW * LED_PITCH, GH * LED_PITCH)), (ox, oy))
+        screen.blit(mask, (ox, oy))
+        pygame.display.flip()
+        clock.tick(15)
+
+
+if __name__ == "__main__":
+    main()

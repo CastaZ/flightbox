@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Render every FlightBox screen to PNG without a display or network.
+
+Use this after any change to check nothing crashes and to look at the result:
+
+    python3 tools/render_screens.py            # writes PNGs to ./shots/
+    python3 tools/render_screens.py /tmp/out   # or somewhere else
+
+It draws fake flights (one per aircraft kind, with and without route/logo),
+the radar map, every idle scene in IDLE_SCENES (with and without an error status)
+and any sample screens an add-on lists in RENDER_SAMPLES ({name: draw(led, t)}).
+Then it prints the average ms per frame.
+Exits non-zero if anything raises.
+"""
+import os
+import sys
+import time
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import pygame  # noqa: E402
+import flightbox as fb  # noqa: E402
+
+out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "shots")
+os.makedirs(out, exist_ok=True)
+
+pygame.init()
+screen = pygame.display.set_mode((fb.SCREEN_W, fb.SCREEN_H))
+led = fb.LED()
+mask = fb.make_grid_mask()
+now = time.time()
+
+
+def flight(cs, type_code, category, desc, route=True, lat=None, lon=None, track=90):
+    return {
+        "callsign": cs, "raw_callsign": cs, "reg": "N12345", "type": desc,
+        "type_code": type_code, "category": category, "alt": 4500, "gs": 180, "dist": 2.3,
+        "hex": cs.lower(), "lat": lat or fb.HOME_LAT + 0.02, "lon": lon or fb.HOME_LON,
+        "track": track, "fix_time": now, "trail": [],
+        "route": {"airline": "United Airlines", "from_code": "SFO", "from_city": "San Francisco",
+                  "to_code": "JFK", "to_city": "New York"} if route else None,
+    }
+
+
+FLIGHTS = [
+    flight("UAL117", "B789", "A5", "Boeing 787-9"),                       # heavy, has logo
+    flight("SWA1234", "B738", "A3", "Boeing 737-800", lon=fb.HOME_LON + 0.05, track=200),
+    flight("SKW5501", "AT76", "A2", "ATR 72-600", lat=fb.HOME_LAT - 0.03),  # turboprop
+    flight("N123AB", "C172", "A1", "Cessna 172", route=False, lon=fb.HOME_LON - 0.04),
+    flight("N911LA", "AS50", "A7", "AS350 Ecureuil", route=False, lat=fb.HOME_LAT + 0.05),
+]
+
+times = {}
+
+
+def bench(name, fn, frames=45):
+    t0 = time.perf_counter()
+    for k in range(frames):
+        fn(now + k / 15)
+    times[name] = (time.perf_counter() - t0) / frames * 1000
+
+
+def shot(name):
+    screen.fill((0, 0, 0))
+    w, h = fb.GW * fb.LED_PITCH, fb.GH * fb.LED_PITCH
+    screen.blit(pygame.transform.scale(led.surf, (w, h)), (0, 0))
+    screen.blit(mask, (0, 0))
+    pygame.image.save(screen, os.path.join(out, f"{name}.png"))
+
+
+pages = len(FLIGHTS) + 1
+for i, f in enumerate(FLIGHTS):
+    bench(f"card {f['callsign']}", lambda t: fb.draw_flight(led, f, i, pages, t))
+    shot(f"card_{i}_{f['callsign']}")
+bench("map", lambda t: fb.draw_map(led, FLIGHTS, pages - 1, pages, t))
+shot("map")
+for name, draw in getattr(fb, "RENDER_SAMPLES", {}).items():   # screens from an add-on
+    bench(name, lambda t: draw(led, t))
+    shot(name)
+for scene in fb.IDLE_SCENES:
+    for status in ("ok", "Network error (ConnectTimeout)"):
+        bench(f"{scene.__name__}{' +error' if status != 'ok' else ''}",
+              lambda t: scene(led, status, t))
+        shot(f"{scene.__name__}{'_error' if status != 'ok' else ''}")
+
+for name, ms in times.items():
+    print(f"{name:36s} {ms:6.2f} ms/frame")
+print(f"OK - {len(os.listdir(out))} images in {out}")

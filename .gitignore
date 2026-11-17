@@ -1,0 +1,13 @@
+# private, per-device settings (home location, add-on settings)
+flightbox.local.json
+# runtime data written on the device (e.g. by add-ons)
+notes.json
+notes.json.tmp
+# render output from tools/render_screens.py
+shots/
+__pycache__/
+*.pyc
+.venv/
+venv/
+# airline logos: third-party, not distributed here (see README "Airline logos")
+logos/
