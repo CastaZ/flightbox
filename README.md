@@ -72,8 +72,9 @@ Everything is in `flightbox.py`, in this order:
    surface (`GW×GH` = screen / `LED_PITCH` 3). `main` scales it ×3 and overlays the dot
    mask from `make_grid_mask()`.
    - Text: `LED.text()` with the 5×7 `FONT` (6 px advance; capitals, digits, punctuation,
-     plus a `HEART` glyph). `clean()` uppercases, strips accents, turns emoji hearts and
-     `<3` into `HEART`, and replaces anything else unknown with `?`. Text wider than
+     plus a `HEART` glyph). `clean()` runs `TEXT_HOOKS`, uppercases, strips accents, turns
+     emoji hearts and `<3` into `HEART`, keeps `COLOR_GLYPHS` characters, drops other
+     non-ASCII symbols and replaces unknown ASCII with `?`. Text wider than
      `max_w` is cut, or scrolls as a marquee when `scroll_t` is given.
    - Flight card (`draw_flight`): airline logo top-left (`load_logo`: trims padding,
      fits `LOGO_BOX`, lifts dark ink so it shows on black, derives a fallback colour,
@@ -117,6 +118,11 @@ override anything defined above it. Hooks:
     every frame, so keep it cheap.
   - `take_popup()`: returns `None`, or `(draw(led, t, elapsed), seconds, still_valid)`
     to take over the screen now.
+- **`COLOR_GLYPHS` / `TEXT_HOOKS`:** register a character (use private-use code points)
+  in `COLOR_GLYPHS` as `{scale: Surface}` (7×`scale` px tall) and `LED.text()` draws it
+  in its own colours, two text cells wide. `clean()` runs each `TEXT_HOOKS` function
+  `str -> str` first, so a hook can turn e.g. emoji into those characters, and keeps
+  registered characters (followed by the blank `WIDE` cell) instead of dropping them.
 - **`RENDER_SAMPLES`:** a dict `{name: draw(led, t)}` of sample screens that
   `tools/render_screens.py` renders, so the add-on's own pages get tested too.
 

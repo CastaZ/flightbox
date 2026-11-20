@@ -395,13 +395,32 @@ _HEART_MARKS = ("<3", "❤️", "❤", "♥", "\U0001F495", "\U0001F496",
                 "\U0001F499", "\U0001F49A", "\U0001F49B", "\U0001F90D", "\U0001F5A4")
 
 
+# Colour glyphs: add-ons can register characters (e.g. emoji mapped to private-use
+# code points) that are drawn as small colour images instead of 5x7 font glyphs.
+# Each takes two text cells (11x7 px at scale 1): clean() puts WIDE after it.
+COLOR_GLYPHS = {}   # char -> {scale: Surface 7*scale px tall}; missing scales are scaled up
+TEXT_HOOKS = []     # functions str -> str that clean() runs first (e.g. emoji -> glyph chars)
+WIDE = "\x02"       # blank second cell of a colour glyph
+FONT[WIDE] = "." * 35
+
+
 def clean(text):
     """Upper-case, strip accents, replace anything the font can't draw."""
     text = str(text)
+    for hook in TEXT_HOOKS:
+        text = hook(text)
     for mark in _HEART_MARKS:            # emoji / <3 hearts -> LED heart
         text = text.replace(mark, HEART)
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    return "".join(c if c in FONT else "?" for c in text.upper())
+    if text.isascii():                   # fast path: plain text, no colour glyphs
+        return "".join(c if c in FONT else "?" for c in text.upper())
+    out = []
+    for c in text:
+        if c in COLOR_GLYPHS:
+            out += (c, WIDE)
+        elif c != WIDE:                  # WIDE is re-added above, so clean() is idempotent
+            for d in unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode().upper():
+                out.append(d if d in FONT else "?")
+    return "".join(out)
 
 
 # ------------------------ LED renderer ------------------------
@@ -431,9 +450,19 @@ class LED:
             w = max(1, len(text) * 6 - 1)
             s = pygame.Surface((w, 7), pygame.SRCALPHA)
             for i, ch in enumerate(text):
-                s.blit(self.glyph(ch, color), (i * 6, 0))
+                if ch not in COLOR_GLYPHS:
+                    s.blit(self.glyph(ch, color), (i * 6, 0))
             if scale > 1:
                 s = pygame.transform.scale(s, (w * scale, 7 * scale))
+            for i, ch in enumerate(text):        # colour glyphs, centred in their 2 cells
+                if ch in COLOR_GLYPHS:
+                    imgs = COLOR_GLYPHS[ch]
+                    img = imgs.get(scale)
+                    if img is None:
+                        base = imgs[min(imgs)]
+                        f = 7 * scale / base.get_height()
+                        img = pygame.transform.scale(base, (round(base.get_width() * f), 7 * scale))
+                    s.blit(img, (i * 6 * scale + (11 * scale - img.get_width()) // 2, 0))
             self._texts[key] = s
         return self._texts[key]
 
