@@ -101,7 +101,9 @@ Everything is in `flightbox.py`, in this order:
      (`IDLE_SCENE_SECONDS` with no flights). Each time the idle page is entered
      (`page_start` changes), the next scene plays from its start: the scene gets
      `t - page_start`.
-   - Input: `MOUSEBUTTONDOWN` right half = next, left half = previous. Esc quits.
+   - Input: `MOUSEBUTTONDOWN` right half = next, left half = previous. Holding the screen
+     for `LONG_PRESS_SECONDS` calls the add-ons' `long_press()` (an amber bar fills along
+     the bottom while held, only if an add-on has the hook). Esc quits.
 
 ## Add-ons
 
@@ -118,6 +120,9 @@ override anything defined above it. Hooks:
     every frame, so keep it cheap.
   - `take_popup()`: returns `None`, or `(draw(led, t, elapsed), seconds, still_valid)`
     to take over the screen now.
+  - `long_press()`: called when the screen has been held for `LONG_PRESS_SECONDS`;
+    returns `None` or a pop-up tuple like `take_popup()`. A tap still dismisses it, so
+    a pop-up that does something drastic can offer "tap to cancel".
 - **`COLOR_GLYPHS` / `TEXT_HOOKS`:** register a character (use private-use code points)
   in `COLOR_GLYPHS` as `{scale: Surface}` (7×`scale` px tall) and `LED.text()` draws it
   in its own colours, two text cells wide. `clean()` runs each `TEXT_HOOKS` function

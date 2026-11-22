@@ -51,6 +51,7 @@ TRAIL_POINTS = 8            # how many past positions to draw behind each plane
 IDLE_SCENE_SECONDS = 30     # with no planes nearby, switch idle animation this often
 IDLE_IN_ROTATION = True     # also show an idle animation between the flight pages
 IDLE_PAGE_SECONDS = 12      # how long that idle page stays up (next scene each time)
+LONG_PRESS_SECONDS = 5      # holding the screen this long calls add-ons' long_press()
 
 # Use the public feed, or point at your own receiver later, e.g.
 # "http://localhost:8080/data/aircraft.json" (dump1090 / readsb / tar1090)
@@ -857,6 +858,8 @@ def main():
     idx, page_start = 0, time.time()
     idle_turn, idle_for = -1, None   # idle scene shown, and the page_start it was picked for
     popup = None                     # (draw, seconds, still_valid, started) while one takes over
+    press_at = None                  # when the current touch started, while held
+    holders = [e for e in EXTENSIONS if hasattr(e, "long_press")]
     clock = pygame.time.Clock()
     while True:
         for ev in pygame.event.get():
@@ -868,11 +871,21 @@ def main():
                     popup = None                   # tap dismisses a pop-up
                 else:
                     idx += 1 if ev.pos[0] > SCREEN_W // 2 else -1
-                page_start = time.time()
+                page_start = press_at = time.time()
+            elif ev.type == pygame.MOUSEBUTTONUP:
+                press_at = None
 
         with feed.lock:
             flights, status = list(feed.flights), feed.status
         t = time.time()
+        if press_at and not pygame.mouse.get_pressed()[0]:
+            press_at = None                        # release we didn't get an event for
+        if press_at and t - press_at >= LONG_PRESS_SECONDS:
+            press_at = None
+            for ext in holders:
+                new = ext.long_press()
+                if new:
+                    popup = (*new, t)
         for ext in EXTENSIONS:
             new = ext.take_popup() if hasattr(ext, "take_popup") else None
             if new:
@@ -909,6 +922,9 @@ def main():
                     idle_turn = (idle_turn + 1) % len(IDLE_SCENES)
                     idle_for = page_start
                 IDLE_SCENES[idle_turn](led, status, t - page_start)
+        if press_at and holders and t - press_at > 1:  # holding: bar fills along the bottom
+            frac = min(1, (t - press_at) / LONG_PRESS_SECONDS)
+            led.surf.fill(AMBER, (0, GH - 2, int(GW * frac), 2))
 
         screen.fill((0, 0, 0))
         screen.blit(pygame.transform.scale(led.surf, (GW * LED_PITCH, GH * LED_PITCH)), (ox, oy))
