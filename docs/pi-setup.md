@@ -1,8 +1,16 @@
-# Setting up FlightBox on a Raspberry Pi 5
+# Setting up FlightBox on a Raspberry Pi 5 or 3B+
 
-Step-by-step install on a **Raspberry Pi 5** with a **Waveshare 3.5inch RPi LCD (B) Rev2.0**
-(480×320 IPS, XPT2046 resistive touch, sits on the GPIO header). Notes for other
-screens are at the end.
+Step-by-step install on a **Raspberry Pi 5** or **Raspberry Pi 3 Model B+** with a
+**Waveshare 3.5inch RPi LCD (B) Rev2.0** (480×320 IPS, XPT2046 resistive touch, sits on
+the GPIO header). The app is the same on both; only the display setup differs, in steps
+5 and 6 (marked **Pi 3B+**). Notes for other screens are at the end.
+
+| | Pi 5 | Pi 3B+ |
+|---|---|---|
+| Power | official 27 W USB-C | 5 V 2.5 A micro-USB |
+| SPI screen framebuffer | `fb0` | `fb1` (the firmware's HDMI framebuffer is `fb0`) |
+| HDMI KMS driver (`vc4-kms-v3d`) | leave on | **turn off**, or X draws to HDMI |
+| FlightBox CPU use | low | about half of one core, ~45 °C, fine 24/7 |
 
 The Pi runs **Raspberry Pi OS Lite** with no desktop. At boot it logs in
 automatically, starts a minimal X11 display on the SPI screen, and runs FlightBox
@@ -10,7 +18,8 @@ as the only app (kiosk mode).
 
 ## What you need
 
-- Raspberry Pi 5 and the official 27W USB-C power supply (Active Cooler recommended for 24/7)
+- Raspberry Pi 5 and the official 27W USB-C power supply (Active Cooler recommended for 24/7),
+  **or** a Raspberry Pi 3B+ and a 5 V 2.5 A micro-USB supply
 - Waveshare 3.5inch RPi LCD (B), Rev2.0 printed on the back
 - microSD card, 16 GB or larger
 - A PC on the same network, for SSH (no monitor or keyboard needed)
@@ -21,8 +30,10 @@ as the only app (kiosk mode).
 ## 1. Flash the SD card (on your PC)
 
 1. Open **Raspberry Pi Imager**.
-2. **Device:** Raspberry Pi 5. **OS:** Raspberry Pi OS (other) → **Raspberry Pi OS Lite (64-bit)**.
-   Don't use the desktop image, Legacy or Bullseye.
+2. **Device:** Raspberry Pi 5 or Raspberry Pi 3. **OS:** Raspberry Pi OS (other) →
+   **Raspberry Pi OS Lite (64-bit)**. Don't use Legacy or Bullseye. The desktop image
+   also works, but its boot splash and extra services aren't needed: if you use it,
+   remove `quiet splash plymouth.ignore-serial-consoles` from `/boot/firmware/cmdline.txt`.
 3. **Edit settings:** username **`pi`** (the steps assume it) and a password, your Wi-Fi
    network and country, time zone, and on the **Services** tab enable SSH.
 4. Write the card, put it in the Pi (screen **not** attached yet) and power on.
@@ -99,7 +110,15 @@ printf '\n# Waveshare 3.5inch RPi LCD (B) Rev2.0 - FlightBox\ndtparam=spi=on\ndt
 
 Note: the overlays folder is `/boot/firmware/overlays/`. Vendor guides that say
 `/boot/overlays/` are for older OS versions. Skip the `hdmi_*` / `display_rotate` lines
-from Waveshare's guide, because the Pi 5 ignores them.
+from Waveshare's guide, because current OS versions ignore them.
+
+**Pi 3B+ only:** turn off the HDMI KMS driver. With it on, X picks the HDMI output as its
+main screen (FlightBox runs but you only see the login text on the SPI screen), and no
+X config can make the `fbdev` screen win while it's loaded:
+
+```bash
+sudo sed -i 's/^dtoverlay=vc4-kms-v3d$/#dtoverlay=vc4-kms-v3d   # off: SPI screen only/' /boot/firmware/config.txt
+```
 
 Shut down (`sudo poweroff`), **unplug the power**, and fit the screen on the **26 pins at
 the end of the header away from the USB ports**, fully seated and not shifted by a row.
@@ -109,17 +128,34 @@ Power on, then check which framebuffer the screen got:
 for f in /sys/class/graphics/fb*; do echo "$f: $(cat $f/name 2>/dev/null)"; done
 ```
 
-Look for the `fb_ili9486` entry. On a Pi 5 with no HDMI monitor it's `fb0`.
+Look for the `fb_ili9486` entry. On a Pi 5 with no HDMI monitor it's `fb0`; on a
+Pi 3B+ with the KMS driver off it's `fb1` (`fb0` is `BCM2708 FB`, the HDMI one).
 
 ## 6. Display, touch and kiosk start
 
 ```bash
+# a stable name for the SPI screen, whichever /dev/fbN it gets
+sudo tee /etc/udev/rules.d/99-fb-spi.rules >/dev/null <<'EOF'
+SUBSYSTEM=="graphics", KERNEL=="fb[0-9]*", ATTR{name}=="fb_ili9486", SYMLINK+="fb_spi"
+EOF
+
+# X draws on the SPI screen with the fbdev driver. The path must be a real /dev/fbN
+# (fbdev rejects the fb_spi symlink); ~/.bash_profile below keeps it up to date.
 sudo mkdir -p /etc/X11/xorg.conf.d
 sudo tee /etc/X11/xorg.conf.d/99-spi-screen.conf >/dev/null <<'EOF'
 Section "Device"
     Identifier "SPI LCD"
     Driver     "fbdev"
     Option     "fbdev" "/dev/fb0"
+EndSection
+EOF
+# Pi 3B+ only: also bind the screen explicitly. Otherwise X picks the "kms" device
+# from /usr/share/X11/xorg.conf.d/20-noglamor.conf and fails with "no screens found".
+sudo tee -a /etc/X11/xorg.conf.d/99-spi-screen.conf >/dev/null <<'EOF'
+
+Section "Screen"
+    Identifier "SPI Screen"
+    Device     "SPI LCD"
 EndSection
 EOF
 # touch: X uses libinput, which ignores evdev's "Calibration"/"SwapAxes" options.
@@ -139,9 +175,13 @@ xset s off -dpms s noblank 2>/dev/null
 exec python3 /home/pi/flightbox/flightbox.py
 EOF
 
-# start X on the console login (SSH logins are left alone)
+# start X on the console login (SSH logins are left alone), first pointing the X
+# config at whichever /dev/fbN the SPI screen got this boot (needs passwordless sudo,
+# step 2; without it, set the right fbN in 99-spi-screen.conf by hand)
 cat >> ~/.bash_profile <<'EOF'
 if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  FB=$(readlink -f /dev/fb_spi 2>/dev/null)
+  [ -n "$FB" ] && sudo -n sed -i "s#\"/dev/fb[0-9]*\"#\"$FB\"#" /etc/X11/xorg.conf.d/99-spi-screen.conf
   startx 2> /tmp/xorg_errors
 fi
 EOF
@@ -150,7 +190,15 @@ sudo raspi-config nonint do_boot_behaviour B2   # console auto-login
 sudo reboot
 ```
 
-FlightBox now starts by itself about 30 seconds after power-on.
+FlightBox now starts by itself about 30 seconds after power-on (about a minute on a
+Pi 3B+).
+
+## Turning it off
+
+Pulling the plug while the Pi is **starting up or saving settings** can corrupt files.
+It once left a Pi 3B+ with empty Wi-Fi config files, so it booted with no network. Shut
+it down first (`ssh pi@<pi-ip> sudo poweroff`, or an add-on's shutdown, see the README),
+wait ~30 s, then unplug. The Pi 3B+ has no power button.
 
 ## Updating
 
@@ -176,6 +224,9 @@ can write a NetworkManager keyfile to `/etc/NetworkManager/system-connections/`.
 
 | Problem | Fix |
 |---|---|
+| **SPI screen shows login / boot text, FlightBox is running** | X is drawing to HDMI. Pi 3B+: turn off `vc4-kms-v3d` (step 5) and add the `Screen` section (step 6). Check `grep -E "FBDEV|modeset" ~/.local/share/xorg/Xorg.0.log`: you want `FBDEV(0): using /dev/fbN`, not `modeset(0)`. |
+| **`no screens found` in the X log** | `fbdev` path is wrong (check step 5's list; it must be a real `/dev/fbN`, not `/dev/fb_spi`), or the Pi 3B+ `Screen` section is missing. |
+| **Boots but never joins Wi-Fi** | Probably unplugged mid-boot: look for empty files with `sudo ls -la /etc/netplan/`. Re-add the networks (below), as plain NetworkManager keyfiles. |
 | **Pure white screen** | The driver loaded but the panel isn't getting data. Check `cat /tmp/xorg_errors`, then the `fb0`/`fb1` setting in step 6. If X is fine, test touch (below). If touch never fires either, the screen is mis-seated or faulty, not a driver problem. |
 | **Does touch reach the Pi at all?** | `grep ads7846 /proc/interrupts` and tap firmly. The count must go up. If it stays 0, the board isn't talking to the Pi. |
 | **Taps in the wrong place** | Try the matrix live: `DISPLAY=:0 xinput set-prop "ADS7846 Touchscreen" "libinput Calibration Matrix" 0 -1 1 1 0 0 0 0 1`. Swap only: `0 1 0 1 0 0 0 0 1`; mirrored the other way: `0 1 0 -1 0 1 0 0 1`. Put the one that works into `99-calibration.conf`. |

@@ -2,7 +2,7 @@
 
 A small LED-style display that shows which plane is flying overhead right now
 (callsign, airline, route, altitude, speed, distance, aircraft type). It runs on a
-Raspberry Pi 5 with a 3.5" 480×320 SPI touchscreen, a DIY take on the FlightWall Mini.
+Raspberry Pi 5 or 3B+ with a 3.5" 480×320 SPI touchscreen, a DIY take on the FlightWall Mini.
 
 - Hardware and install: [docs/pi-setup.md](docs/pi-setup.md)
 
@@ -22,7 +22,7 @@ flightbox.local.json          (git-ignored) real settings on a device, e.g. loca
 flightbox_personal.py         (optional, not in this repo) add-on, see "Add-ons" below
 tools/render_screens.py       headless render of every screen to PNG + timing (use after every change)
 tools/run_window.py           run in a 480x320 window on a PC with live data
-docs/pi-setup.md              Pi 5 + Waveshare (B) install, driver notes, troubleshooting
+docs/pi-setup.md              Pi 5 / 3B+ + Waveshare (B) install, driver notes, troubleshooting
 ```
 
 Runtime dependencies: Python 3.11+, `pygame` (2.x), `requests`. On the Pi they come from
