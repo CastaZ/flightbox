@@ -943,7 +943,7 @@ def main():
             elif kind == "map":
                 draw_map(led, flights, idx, len(pages), t)
             elif kind == "extra":
-                obj(led, t)
+                obj(led, t - page_start)           # seconds since this page appeared
             else:
                 if idle_for != page_start:         # just arrived: next scene, from its start
                     idle_turn = (idle_turn + 1) % len(IDLE_SCENES)

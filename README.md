@@ -122,7 +122,8 @@ override anything defined above it. Hooks:
   - `start()`: called once when the display starts (start background threads here;
     never do network I/O on the render thread).
   - `pages()`: returns a list of `(draw(led, t), seconds)` extra rotation pages, called
-    every frame, so keep it cheap.
+    every frame, so keep it cheap. `t` is seconds since the page appeared (like idle
+    scenes in the rotation), so a page can animate from its start and notice it's back.
   - `take_popup()`: returns `None`, or `(draw(led, t, elapsed), seconds, still_valid)`
     to take over the screen now.
   - `long_press()`: called when the screen has been held for `LONG_PRESS_SECONDS`;
