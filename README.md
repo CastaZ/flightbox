@@ -128,6 +128,11 @@ override anything defined above it. Hooks:
   - `long_press()`: called when the screen has been held for `LONG_PRESS_SECONDS`;
     returns `None` or a pop-up tuple like `take_popup()`. A tap still dismisses it, so
     a pop-up that does something drastic can offer "tap to cancel".
+- **`ROUTE_HOOKS`:** append functions `hook(flight, route) -> route`. They run in the
+  `Feed` thread after the adsbdb lookup and `route_plausible()` check (so they may do
+  network I/O, but should cache and stay polite). `route` is a dict like
+  `lookup_route()`'s, an airline-only dict when the check rejected the route, or `None`.
+  Return it unchanged when you have nothing better. Exceptions are logged and ignored.
 - **`COLOR_GLYPHS` / `TEXT_HOOKS`:** register a character (use private-use code points)
   in `COLOR_GLYPHS` as `{scale: Surface}` (7×`scale` px tall) and `LED.text()` draws it
   in its own colours, two text cells wide. `clean()` runs each `TEXT_HOOKS` function

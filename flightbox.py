@@ -123,6 +123,7 @@ def haversine_mi(lat1, lon1, lat2, lon2):
 
 
 route_cache = {}
+ROUTE_HOOKS = []    # add-on functions (flight, route) -> route, run in the Feed thread
 
 
 def lookup_route(callsign):
@@ -207,6 +208,11 @@ def fetch_flights():
         route = lookup_route(f["raw_callsign"])
         if route and ROUTE_CHECK and not route_plausible(route, f["lat"], f["lon"]):
             route = {"airline": route["airline"]}   # airline (from the callsign) is still right
+        for hook in ROUTE_HOOKS:
+            try:
+                route = hook(f, route)
+            except Exception as e:   # an add-on bug must not stop the flight feed
+                print(f"route hook {getattr(hook, '__name__', hook)}: {e!r}")
         f["route"] = route
     return out
 
