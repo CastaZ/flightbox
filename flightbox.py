@@ -58,7 +58,7 @@ LONG_PRESS_SECONDS = 5      # holding the screen this long calls add-ons' long_p
 API_URL = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}"
 ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{cs}"
 ROUTE_CHECK = True          # hide adsbdb routes the plane can't be flying (see route_plausible)
-ROUTE_MAX_DETOUR = 0.25     # allowed detour via the plane's position, as a fraction of the route
+ROUTE_MAX_DETOUR = 0.15     # allowed detour via the plane's position, as a fraction of the route
 ROUTE_MIN_DETOUR_MI = 70    # ...but always allow this much (short hops, circling, approaches)
 # ================================================================
 

@@ -68,7 +68,7 @@ Everything is in `flightbox.py`, in this order:
      reuse flight numbers, e.g. a JetBlue "LAS→BOS" shown over San Francisco (in one
      sample over SF, 12 of 20). So each poll `route_plausible()` checks the plane's
      position: if origin → plane → destination is a detour of more than
-     `ROUTE_MAX_DETOUR` (25 %) of the direct route, and more than `ROUTE_MIN_DETOUR_MI`,
+     `ROUTE_MAX_DETOUR` (15 %) of the direct route, and more than `ROUTE_MIN_DETOUR_MI`,
      the route is dropped and only the airline is kept (the card shows `NO ROUTE`).
      `ROUTE_CHECK = False` turns this off.
    - Keeps a per-hex trail (`Feed.trails`, `TRAIL_POINTS`) for the map.
