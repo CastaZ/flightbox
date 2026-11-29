@@ -52,6 +52,9 @@ FLIGHTS = [
     flight("N911LA", "AS50", "A7", "AS350 Ecureuil", route=False, lat=fb.HOME_LAT + 0.05),
 ]
 
+# fake weather, so the idle screens are rendered with it
+fb.weather.current = {"temp": 58.4, "code": 2, "day": True, "time": now}
+
 times = {}
 
 
@@ -84,6 +87,19 @@ for scene in fb.IDLE_SCENES:
         bench(f"{scene.__name__}{' +error' if status != 'ok' else ''}",
               lambda t: scene(led, status, t))
         shot(f"{scene.__name__}{'_error' if status != 'ok' else ''}")
+
+def all_weather(t):                       # every weather icon, day and night
+    led.clear()
+    for k, (code, day) in enumerate(((0, 1), (0, 0), (2, 1), (2, 0), (3, 1), (45, 1), (61, 1),
+                                     (71, 1), (95, 1))):
+        fb.weather.current = {"temp": 40 + k * 7, "code": code, "day": bool(day), "time": now}
+        fb.draw_weather(led, 6 + (k % 3) * 52, 10 + (k // 3) * 30, t=t)
+        led.text(fb.weather_kind(code, day)[:9], 6 + (k % 3) * 52, 20 + (k // 3) * 30, fb.DIM)
+    fb.weather.current = {"temp": 58.4, "code": 2, "day": True, "time": now}
+
+
+bench("weather icons", all_weather)
+shot("weather_icons")
 
 for name, ms in times.items():
     print(f"{name:36s} {ms:6.2f} ms/frame")

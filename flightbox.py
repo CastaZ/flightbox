@@ -11,6 +11,7 @@ kind of aircraft (widebody, jet, turboprop, small plane, helicopter).
 Data sources (free, no API key):
   - adsb.fi open data API  -> live aircraft positions (personal, non-commercial use, max 1 req/s)
   - adsbdb.com             -> airline + route (origin/destination) lookup
+  - open-meteo.com         -> current temperature + conditions for the idle screens
 
 Touch: tap the right half of the screen = next flight, left half = previous.
 Esc (keyboard) quits.
@@ -43,6 +44,11 @@ SCREEN_W, SCREEN_H = 480, 320
 LED_PITCH = 3               # screen pixels per simulated LED (3 -> 160x106 LEDs)
 FULLSCREEN = True           # set False to test in a window on your PC
 USE_METRIC = False          # False = ft / mph / mi, True = m / km/h / km
+WEATHER = True              # temperature + weather icon on the idle screens (Open-Meteo)
+WEATHER_URL = ("https://api.open-meteo.com/v1/forecast?latitude={lat:.1f}&longitude={lon:.1f}"
+               "&current=temperature_2m,weather_code,is_day&temperature_unit={unit}")
+WEATHER_POLL_SECONDS = 900  # Open-Meteo updates every 15 min
+WEATHER_MAX_AGE = 3 * 3600  # hide the weather if it couldn't be refreshed for this long
 CLOCK_24H = False
 LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logos")
 LOGO_BOX = (40, 25)         # max logo size, in LEDs
@@ -555,6 +561,120 @@ def make_grid_mask():
     return mask
 
 
+# --------------------------- weather ----------------------------
+class Weather:
+    """Background thread: current temperature + WMO weather code from Open-Meteo
+    (free, no key). The location is rounded to 0.1 degree (~10 km) before it's sent."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.current = None      # {"temp": float, "code": int, "day": bool, "time": epoch}
+
+    def run(self):
+        while True:
+            url = WEATHER_URL.format(lat=HOME_LAT, lon=HOME_LON,
+                                     unit="celsius" if USE_METRIC else "fahrenheit")
+            try:
+                resp = session.get(url, timeout=10)
+                resp.raise_for_status()
+                cur = resp.json()["current"]
+                data = {"temp": float(cur["temperature_2m"]), "code": int(cur["weather_code"]),
+                        "day": bool(cur.get("is_day", 1)), "time": time.time()}
+                with self.lock:
+                    self.current = data
+            except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+                print(f"weather: {e!r}")
+            time.sleep(WEATHER_POLL_SECONDS)
+
+    def get(self):
+        with self.lock:
+            cur = self.current
+        if cur and time.time() - cur["time"] < WEATHER_MAX_AGE:
+            return cur
+        return None
+
+
+weather = Weather()
+
+
+def weather_kind(code, day=True):
+    """WMO weather code -> icon name."""
+    if code == 0:
+        return "sun" if day else "moon"
+    if code in (1, 2):
+        return "partly" if day else "partly_night"
+    if code == 3:
+        return "cloud"
+    if code in (45, 48):
+        return "fog"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if code >= 95:
+        return "storm"
+    return "rain"            # drizzle 51-57, rain 61-67, showers 80-82
+
+
+# 9x7 pixel icons, two frames each (a little animation). Letters = WEATHER_PAL colours.
+WEATHER_ICONS = {
+    "sun": (("....Y....", ".Y.....Y.", "...YYY...", "Y.YYYYY.Y", "...YYY...", ".Y.....Y.", "....Y...."),
+            (".........", "....Y....", "..YYYYY..", ".YYYYYYY.", "..YYYYY..", "....Y....", ".........")),
+    "moon": (("...MM....", "..MM...S.", ".MM......", ".MM......", ".MM...S..", "..MM.....", "...MM...."),
+             ("...MM..S.", "..MM.....", ".MM......", ".MM...S..", ".MM......", "..MM.....", "...MM....")),
+    "partly": (("...Y.....", ".Y.YY.Y..", "..YYGG...", "YYYGWWG..", "..GWWWWG.", ".GWWWWWWG", ".GGGGGGG."),
+               (".........", "...YY....", ".YYYGG...", "..YGWWG..", "..GWWWWG.", ".GWWWWWWG", ".GGGGGGG.")),
+    "partly_night": (("..MM.....", ".MM......", ".M..GG...", ".MMGWWG..", "..GWWWWG.", ".GWWWWWWG", ".GGGGGGG."),
+                     ("..MM..S..", ".MM......", ".M..GG...", ".MMGWWG..", "..GWWWWG.", ".GWWWWWWG", ".GGGGGGG.")),
+    "cloud": ((".........", "...GG....", "..GWWG...", ".GWWWWGG.", "GWWWWWWWG", "GWWWWWWWG", ".GGGGGGG."),
+              (".........", "....GG...", "...GWWG..", "..GWWWWGG", ".GWWWWWWW", ".GWWWWWWW", "..GGGGGGG")),
+    "fog": (("GGGGGGG..", ".........", "..GGGGGGG", ".........", "GGGGGGG..", ".........", "..GGGGG.."),
+            ("..GGGGGGG", ".........", "GGGGGGG..", ".........", "..GGGGGGG", ".........", "GGGGG....")),
+    "rain": (("..GWWG...", ".GWWWWGG.", "GWWWWWWWG", ".GGGGGGG.", "..B..B..B", ".........", ".B..B..B."),
+             ("..GWWG...", ".GWWWWGG.", "GWWWWWWWG", ".GGGGGGG.", ".B..B..B.", ".........", "..B..B..B")),
+    "snow": (("..GWWG...", ".GWWWWGG.", "GWWWWWWWG", ".GGGGGGG.", "..S...S..", ".........", "S...S...S"),
+             ("..GWWG...", ".GWWWWGG.", "GWWWWWWWG", ".GGGGGGG.", "S...S...S", ".........", "..S...S..")),
+    "storm": (("..DGGD...", ".DGGGGDD.", "DGGGGGGGD", ".DDDYDDD.", "...YY..B.", "....Y....", "...Y..B.."),
+              ("..DGGD...", ".DGGGGDD.", "DGGGGGGGD", ".DDDDDDD.", ".......B.", ".B.......", "......B..")),
+}
+WEATHER_PAL = {"Y": (255, 200, 40), "M": (240, 230, 170), "S": (200, 230, 255), "W": (225, 228, 235),
+               "G": (130, 136, 150), "D": (80, 84, 100), "B": (60, 150, 255)}
+_weather_icon_cache = {}
+
+
+def weather_icon(kind, frame=0, scale=1):
+    key = (kind, frame % 2, scale)
+    if key not in _weather_icon_cache:
+        rows = WEATHER_ICONS[kind][frame % 2]
+        s = pygame.Surface((9, 7), pygame.SRCALPHA)
+        for y, row in enumerate(rows):
+            for x, c in enumerate(row):
+                if c in WEATHER_PAL:
+                    s.set_at((x, y), WEATHER_PAL[c])
+        if scale > 1:
+            s = pygame.transform.scale(s, (9 * scale, 7 * scale))
+        _weather_icon_cache[key] = s
+    return _weather_icon_cache[key]
+
+
+def draw_weather(led, x, y, align="left", t=0.0, color=None, scale=1):
+    """Weather icon + temperature ("[icon] 58°") at (x, y), 7*scale px tall. Returns its
+    width, 0 when there's no fresh weather (nothing is drawn)."""
+    cur = weather.get() if WEATHER else None
+    if not cur:
+        return 0
+    text = f"{round(cur['temp'])}"
+    k = scale
+    tw = led.text_surf(clean(text), WHITE, k).get_width()
+    w = (9 + 3 + 3) * k + tw                           # icon, gap, number, degree sign
+    if align == "center":
+        x -= w // 2
+    elif align == "right":
+        x -= w
+    led.surf.blit(weather_icon(weather_kind(cur["code"], cur["day"]), int(t * 2), k), (x, y))
+    led.text(text, x + 12 * k, y, color or WHITE, scale=k)
+    led.surf.fill(color or WHITE, (x + 12 * k + tw + k, y, 2 * k, 2 * k))   # degree sign
+    return w
+
+
 # --------------------------- logos ----------------------------
 _logo_cache = {}
 
@@ -833,6 +953,10 @@ def draw_idle_clock(led, status, t):
         x = GW // 2 - 7 + len(hhmm) * 9 + 3
         led.text(now.strftime("%p"), x, 54, GREY)
     led.text(now.strftime("%A %b %d"), GW // 2, 72, AMBER, align="center")
+    if draw_weather(led, GW // 2, 83, align="center", t=t, scale=2):
+        if status != "ok":
+            led.text(status, GW // 2, 99, DIM, align="center", max_w=GW - 8, scroll_t=t)
+        return
     led.text("NO PLANES OVERHEAD" if status == "ok" else status, GW // 2, 90,
              DIM, align="center", max_w=GW - 8, scroll_t=t)
 
@@ -878,6 +1002,8 @@ def main():
 
     feed = Feed()
     threading.Thread(target=feed.run, daemon=True).start()
+    if WEATHER:
+        threading.Thread(target=weather.run, daemon=True).start()
     for ext in EXTENSIONS:
         if hasattr(ext, "start"):
             ext.start()

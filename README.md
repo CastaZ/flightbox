@@ -91,7 +91,13 @@ Everything is in `flightbox.py`, in this order:
      dots with heading and fading trail. Positions are dead-reckoned between polls
      (`_live_position`) so planes glide.
    - Idle scenes: the `IDLE_SCENES` tuple, signature `scene(led, status, t)`. The default
-     is `draw_idle_clock` (clock, date, stars and a passing jet).
+     is `draw_idle_clock` (clock, date, weather, stars and a passing jet).
+   - Weather: the `Weather` thread (`weather`, started in `main` if `WEATHER`) polls
+     Open-Meteo (free, no key) every `WEATHER_POLL_SECONDS` for temperature + WMO code at
+     `HOME_LAT/LON` rounded to 0.1° (~10 km). `draw_weather(led, x, y, align, t, scale=1)`
+     draws a 9×7 pixel icon (`WEATHER_ICONS`, 2 frames, via `weather_kind()`) and "58°"
+     (°F, or °C with `USE_METRIC`); it draws nothing and returns 0 when there's no fresh
+     data (`WEATHER_MAX_AGE`). Scenes call it where they have room.
 4. **Add-ons:** see below.
 5. **`main` loop:** 15 fps. Each frame:
    - Read `feed` under its lock. Ask each extension for a pop-up (`take_popup`) and
@@ -211,6 +217,7 @@ ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo system
 ## Credits
 
 - Flight data: [adsb.fi](https://adsb.fi) open data. Routes: [adsbdb](https://www.adsbdb.com).
+- Weather: [Open-Meteo](https://open-meteo.com) (free for non-commercial use, CC BY 4.0).
 - Airline logos: [sexym0nk3y/airline-logos](https://github.com/sexym0nk3y/airline-logos)
   (third-party; check its terms before any non-personal use).
 - Inspired by [FlightTracker](https://github.com/ColinWaddell/FlightTracker) and
