@@ -76,6 +76,11 @@ Everything is in `flightbox.py`, in this order:
 3. **Rendering: simulated LED matrix.** Everything draws onto `LED.surf`, a 160×106
    surface (`GW×GH` = screen / `LED_PITCH` 3). `main` scales it ×3 and overlays the dot
    mask from `make_grid_mask()`.
+   - **Screen sizes:** `GW×GH` is 160×106 on the 3.5" 480×320 screen (`LED_PITCH` 3) and
+     200×120 on a 7" 800×480 (`LED_PITCH` 4). Lay screens out from `GW`/`GH` (centre on
+     `GW // 2`, anchor bottoms to `GH`), or convert a position from the original
+     160×106 design with `fx(x)` / `fy(y)`. Test both: `tools/render_screens.py
+     --screen 800x480x4` (→ `shots_200x120/`), `tools/run_window.py --screen 800x480x4`.
    - Text: `LED.text()` with the 5×7 `FONT` (6 px advance; capitals, digits, punctuation,
      plus a `HEART` glyph). `clean()` runs `TEXT_HOOKS`, uppercases, strips accents, turns
      emoji hearts and `<3` into `HEART`, keeps `COLOR_GLYPHS` characters, drops other

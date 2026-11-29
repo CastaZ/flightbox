@@ -40,7 +40,7 @@ MAX_ALT_FT = 45000
 MAX_FLIGHTS = 6             # how many nearby flights to cycle through
 POLL_SECONDS = 10           # how often to refresh data (keep >= 2)
 ROTATE_SECONDS = 8          # auto-advance to next flight
-SCREEN_W, SCREEN_H = 480, 320
+SCREEN_W, SCREEN_H = 480, 320  # 3.5" screen; a 7" 800x480 uses LED_PITCH 4 (200x120 LEDs)
 LED_PITCH = 3               # screen pixels per simulated LED (3 -> 160x106 LEDs)
 FULLSCREEN = True           # set False to test in a window on your PC
 USE_METRIC = False          # False = ft / mph / mi, True = m / km/h / km
@@ -89,8 +89,22 @@ def _apply_local_settings(warn=False):
 
 
 _apply_local_settings()
+if os.environ.get("FLIGHTBOX_SCREEN"):     # e.g. "800x480x4": test another screen size
+    SCREEN_W, SCREEN_H, LED_PITCH = map(int, os.environ["FLIGHTBOX_SCREEN"].split("x"))
 
-GW, GH = SCREEN_W // LED_PITCH, SCREEN_H // LED_PITCH   # LED grid size
+# LED grid size. Every screen lays itself out from GW x GH (160x106 on the 3.5" screen,
+# 200x120 on the 7"), so positions are relative to these, not fixed numbers.
+GW, GH = SCREEN_W // LED_PITCH, SCREEN_H // LED_PITCH
+
+
+def fx(x):
+    """An x position from the original 160x106 layout, on this grid (same on 160x106)."""
+    return round(x * GW / 160)
+
+
+def fy(y):
+    """A y position from the original 160x106 layout, on this grid (same on 160x106)."""
+    return round(y * GH / 106)
 
 # LED colours
 OFF = (16, 18, 26)           # unlit LED glow
@@ -791,13 +805,13 @@ def draw_flight(led, f, i, n, t):
         bw, bh = LOGO_BOX
         led.surf.blit(logo, (2 + (bw - logo.get_width()) // 2, 2 + (bh - logo.get_height()) // 2))
         tx = 2 + bw + 5
-    led.text(f["callsign"], tx, 3, color, scale=2, max_w=GW - tx - 2)
+    led.text(f["callsign"], tx, fy(3), color, scale=2, max_w=GW - tx - 2)
     airline = r.get("airline") or f["reg"] or "UNKNOWN AIRLINE"
-    led.text(airline, tx, 20, WHITE, max_w=GW - tx - 2, scroll_t=t)
-    led.hline(2, GW - 3, 30, RULE)
+    led.text(airline, tx, fy(20), WHITE, max_w=GW - tx - 2, scroll_t=t)
+    led.hline(2, GW - 3, fy(30), RULE)
 
     # Route: FROM --- [plane icon] ---> TO
-    y = 37
+    y = fy(37)
     fw = led.text(r.get("from_code", "---"), 4, y, WHITE, scale=2)
     tw = led.text(r.get("to_code", "---"), GW - 4, y, WHITE, scale=2, align="right")
     x1, x2 = 4 + fw + 4, GW - 4 - tw - 4
@@ -813,33 +827,33 @@ def draw_flight(led, f, i, n, t):
     for k in range(4):                   # arrow head
         pygame.draw.line(led.surf, AMBER, (x2 - 3 + k, y + 3 + k), (x2 - 3 + k, y + 10 - k))
     if r.get("from_code"):
-        led.text(r.get("from_city", ""), 4, 57, GREY, max_w=60, scroll_t=t)
-        led.text(r.get("to_city", ""), GW - 4, 57, GREY, align="right", max_w=60, scroll_t=t)
+        led.text(r.get("from_city", ""), 4, fy(57), GREY, max_w=GW // 2 - 10, scroll_t=t)
+        led.text(r.get("to_city", ""), GW - 4, fy(57), GREY, align="right", max_w=GW // 2 - 10, scroll_t=t)
     else:
-        led.text("NO ROUTE", GW // 2, 57, DIM, align="center")
-    led.hline(2, GW - 3, 66, RULE)
+        led.text("NO ROUTE", GW // 2, fy(57), DIM, align="center")
+    led.hline(2, GW - 3, fy(66), RULE)
 
     # Stats
     col = (GW - 4) // 3
     for k, (label, value, c) in enumerate(zip(("ALT", "SPD", "DIST"), fmt_stats(f),
                                               (GREEN, CYAN, PINK))):
         cx = 2 + col * k + col // 2
-        led.text(label, cx, 70, DIM, align="center")
-        led.text(value, cx, 79, c, align="center", max_w=col - 2)
-    led.hline(2, GW - 3, 89, RULE)
+        led.text(label, cx, fy(70), DIM, align="center")
+        led.text(value, cx, fy(79), c, align="center", max_w=col - 2)
+    led.hline(2, GW - 3, fy(89), RULE)
 
     # Aircraft type
     typ = f["type"] or "AIRCRAFT TYPE UNKNOWN"
     if led.text_surf(clean(typ), AMBER).get_width() <= GW - 8:
-        led.text(typ, GW // 2, 93, AMBER, align="center")
+        led.text(typ, GW // 2, fy(93), AMBER, align="center")
     else:
-        led.text(typ, 4, 93, AMBER, max_w=GW - 8, scroll_t=t)
+        led.text(typ, 4, fy(93), AMBER, max_w=GW - 8, scroll_t=t)
 
     # page dots: which of the nearby flights this is
     if n > 1:
         x0 = GW // 2 - (n * 4 - 2) // 2
         for k in range(n):
-            pygame.draw.rect(led.surf, WHITE if k == i else DIM, (x0 + k * 4, 103, 2, 2))
+            pygame.draw.rect(led.surf, WHITE if k == i else DIM, (x0 + k * 4, GH - 3, 2, 2))
 
 
 def _project(lat, lon, cx, cy, radius):
@@ -863,7 +877,8 @@ def _live_position(f, t):
 
 def draw_map(led, flights, page_i, n_pages, t):
     led.clear()
-    cx, cy, R = 52, 52, 49
+    R = GH // 2 - 4                         # radar fills the height, list on the right
+    cx, cy = R + 3, GH // 2 - 1
     s = led.surf
 
     # range rings (dotted) + north marker
@@ -874,7 +889,7 @@ def draw_map(led, flights, page_i, n_pages, t):
             a = 2 * math.pi * k / steps
             s.set_at((round(cx + rr * math.cos(a)), round(cy + rr * math.sin(a))),
                      (52, 58, 76) if frac < 1 else (80, 86, 108))
-    led.text("N", cx, 0, GREY, align="center")
+    led.text("N", cx, cy - R - 3, GREY, align="center")
     reach_mi = RADIUS_NM * 1.15078          # outer ring = search radius (rings at 1/3, 2/3)
     led.text(f"{reach_mi:.0f}MI" if not USE_METRIC else f"{reach_mi * 1.609:.0f}KM",
              2, GH - 8, DIM)
@@ -911,10 +926,11 @@ def draw_map(led, flights, page_i, n_pages, t):
     # side list: number, callsign (airline colour), altitude
     lx = cx + R + 6
     if not flights:
-        led.text("NO", lx, 40, DIM)
-        led.text("TRAFFIC", lx, 49, DIM)
+        led.text("NO", lx, GH // 2 - 13, DIM)
+        led.text("TRAFFIC", lx, GH // 2 - 4, DIM)
+    step = (GH - 4) // 6
     for num, f in enumerate(flights[:6], 1):
-        y = 2 + (num - 1) * 17
+        y = 2 + (num - 1) * step
         led.text(str(num), lx, y, WHITE)
         led.text(f["callsign"], lx + 7, y, airline_color(f), max_w=GW - lx - 8)
         alt = f"{round(f['alt'] * 0.3048)}M" if USE_METRIC else f"{int(f['alt'])}FT"
@@ -923,13 +939,13 @@ def draw_map(led, flights, page_i, n_pages, t):
     if n_pages > 1:
         x0 = lx + (GW - lx) // 2 - (n_pages * 4 - 2) // 2
         for k in range(n_pages):
-            pygame.draw.rect(s, WHITE if k == page_i else DIM, (x0 + k * 4, 103, 2, 2))
+            pygame.draw.rect(s, WHITE if k == page_i else DIM, (x0 + k * 4, GH - 3, 2, 2))
 
 
 
 
 # ------------------------ idle screen -------------------------
-_CLOCK_STARS = [((i * 53 + 17) % GW, (i * 29 + 7) % 34, i) for i in range(22)]
+_CLOCK_STARS = [((i * 53 + 17) % GW, (i * 29 + 7) % fy(34), i) for i in range(22)]
 
 
 def draw_idle_clock(led, status, t):
@@ -948,16 +964,16 @@ def draw_idle_clock(led, status, t):
 
     now = datetime.datetime.now()
     hhmm = now.strftime("%H:%M") if CLOCK_24H else now.strftime("%I:%M").lstrip("0")
-    led.text(hhmm, GW // 2 - (0 if CLOCK_24H else 7), 40, WHITE, scale=3, align="center")
+    led.text(hhmm, GW // 2 - (0 if CLOCK_24H else 7), fy(40), WHITE, scale=3, align="center")
     if not CLOCK_24H:
         x = GW // 2 - 7 + len(hhmm) * 9 + 3
-        led.text(now.strftime("%p"), x, 54, GREY)
-    led.text(now.strftime("%A %b %d"), GW // 2, 72, AMBER, align="center")
-    if draw_weather(led, GW // 2, 83, align="center", t=t, scale=2):
+        led.text(now.strftime("%p"), x, fy(40) + 14, GREY)
+    led.text(now.strftime("%A %b %d"), GW // 2, fy(72), AMBER, align="center")
+    if draw_weather(led, GW // 2, fy(83), align="center", t=t, scale=2):
         if status != "ok":
-            led.text(status, GW // 2, 99, DIM, align="center", max_w=GW - 8, scroll_t=t)
+            led.text(status, GW // 2, GH - 7, DIM, align="center", max_w=GW - 8, scroll_t=t)
         return
-    led.text("NO PLANES OVERHEAD" if status == "ok" else status, GW // 2, 90,
+    led.text("NO PLANES OVERHEAD" if status == "ok" else status, GW // 2, fy(90),
              DIM, align="center", max_w=GW - 8, scroll_t=t)
 
 

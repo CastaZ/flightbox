@@ -5,6 +5,7 @@ notes.json
 notes.json.tmp
 # render output from tools/render_screens.py
 shots/
+shots_*/
 __pycache__/
 *.pyc
 .venv/

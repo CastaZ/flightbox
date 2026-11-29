@@ -5,6 +5,7 @@ Use this after any change to check nothing crashes and to look at the result:
 
     python3 tools/render_screens.py            # writes PNGs to ./shots/
     python3 tools/render_screens.py /tmp/out   # or somewhere else
+    python3 tools/render_screens.py --screen 800x480x4   # 7" screen (200x120 LEDs)
 
 It draws fake flights (one per aircraft kind, with and without route/logo),
 the radar map, every idle scene in IDLE_SCENES (with and without an error status)
@@ -17,13 +18,18 @@ import sys
 import time
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+if "--screen" in sys.argv:                 # WxHxPITCH, e.g. 800x480x4
+    i = sys.argv.index("--screen")
+    os.environ["FLIGHTBOX_SCREEN"] = sys.argv[i + 1]
+    del sys.argv[i:i + 2]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import pygame  # noqa: E402
 import flightbox as fb  # noqa: E402
 
-out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "shots")
+out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    ROOT, "shots" if (fb.GW, fb.GH) == (160, 106) else f"shots_{fb.GW}x{fb.GH}")
 os.makedirs(out, exist_ok=True)
 
 pygame.init()
