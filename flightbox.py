@@ -42,6 +42,8 @@ POLL_SECONDS = 10           # how often to refresh data (keep >= 2)
 ROTATE_SECONDS = 8          # auto-advance to next flight
 SCREEN_W, SCREEN_H = 480, 320  # 3.5" screen; a 7" 800x480 uses LED_PITCH 4 (200x120 LEDs)
 LED_PITCH = 3               # screen pixels per simulated LED (3 -> 160x106 LEDs)
+LED_ROUND_DOTS = False      # round the corners of big (pitch >= 4) LEDs; square keeps 1-LED
+                            # details (eyes, stars) looking like dots instead of crosses
 FULLSCREEN = True           # set False to test in a window on your PC
 USE_METRIC = False          # False = ft / mph / mi, True = m / km/h / km
 WEATHER = True              # temperature + weather icon on the idle screens (Open-Meteo)
@@ -569,7 +571,7 @@ def make_grid_mask():
     for gy in range(GH):
         for gx in range(GW):
             mask.fill((0, 0, 0, 0), (gx * p, gy * p, d, d))
-            if d >= 3:  # round the corners on bigger LEDs
+            if d >= 3 and LED_ROUND_DOTS:   # optional rounded corners on bigger LEDs
                 for cx, cy in ((0, 0), (d - 1, 0), (0, d - 1), (d - 1, d - 1)):
                     mask.set_at((gx * p + cx, gy * p + cy), (0, 0, 0, 255))
     return mask
