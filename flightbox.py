@@ -57,6 +57,9 @@ LONG_PRESS_SECONDS = 5      # holding the screen this long calls add-ons' long_p
 # "http://localhost:8080/data/aircraft.json" (dump1090 / readsb / tar1090)
 API_URL = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}"
 ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{cs}"
+ROUTE_CHECK = True          # hide adsbdb routes the plane can't be flying (see route_plausible)
+ROUTE_MAX_DETOUR = 0.25     # allowed detour via the plane's position, as a fraction of the route
+ROUTE_MIN_DETOUR_MI = 70    # ...but always allow this much (short hops, circling, approaches)
 # ================================================================
 
 # Private / per-device settings (home location, add-on settings, ...) live in
@@ -145,9 +148,24 @@ def lookup_route(callsign):
                 "from_city": o.get("municipality") or o.get("name") or "",
                 "to_code": d.get("iata_code") or d.get("icao_code") or "???",
                 "to_city": d.get("municipality") or d.get("name") or "",
+                "from_pos": (o.get("latitude"), o.get("longitude")),
+                "to_pos": (d.get("latitude"), d.get("longitude")),
             }
     route_cache[callsign] = route
     return route
+
+
+def route_plausible(route, lat, lon):
+    """False if flying origin -> plane -> destination is a big detour from the direct
+    route. adsbdb often has a stale route for a reused flight number (e.g. RDU->LGA
+    for a plane over San Francisco); this catches most of those."""
+    try:
+        (olat, olon), (dlat, dlon) = route["from_pos"], route["to_pos"]
+        direct = haversine_mi(olat, olon, dlat, dlon)
+        via = haversine_mi(olat, olon, lat, lon) + haversine_mi(lat, lon, dlat, dlon)
+    except (KeyError, TypeError, ValueError):
+        return True   # no airport positions: can't judge, keep it
+    return via - direct <= max(ROUTE_MIN_DETOUR_MI, ROUTE_MAX_DETOUR * direct)
 
 
 def fetch_flights():
@@ -186,7 +204,10 @@ def fetch_flights():
     out.sort(key=lambda f: f["dist"])
     out = out[:MAX_FLIGHTS]
     for f in out:
-        f["route"] = lookup_route(f["raw_callsign"])
+        route = lookup_route(f["raw_callsign"])
+        if route and ROUTE_CHECK and not route_plausible(route, f["lat"], f["lon"]):
+            route = {"airline": route["airline"]}   # airline (from the callsign) is still right
+        f["route"] = route
     return out
 
 
@@ -665,7 +686,7 @@ def draw_flight(led, f, i, n, t):
             led.hline(x, x, y + 7, AMBER)
     for k in range(4):                   # arrow head
         pygame.draw.line(led.surf, AMBER, (x2 - 3 + k, y + 3 + k), (x2 - 3 + k, y + 10 - k))
-    if r:
+    if r.get("from_code"):
         led.text(r.get("from_city", ""), 4, 57, GREY, max_w=60, scroll_t=t)
         led.text(r.get("to_city", ""), GW - 4, 57, GREY, align="right", max_w=60, scroll_t=t)
     else:

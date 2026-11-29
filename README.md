@@ -65,7 +65,12 @@ Everything is in `flightbox.py`, in this order:
      within `RADIUS_NM`. Sorted by distance, nearest `MAX_FLIGHTS` kept.
    - Route/airline per callsign from adsbdb (`lookup_route`), cached in `route_cache`.
      Network failures aren't cached. **adsbdb routes are often stale or wrong:** airlines
-     reuse flight numbers, e.g. a JetBlue "LAS→BOS" shown over San Francisco.
+     reuse flight numbers, e.g. a JetBlue "LAS→BOS" shown over San Francisco (in one
+     sample over SF, 12 of 20). So each poll `route_plausible()` checks the plane's
+     position: if origin → plane → destination is a detour of more than
+     `ROUTE_MAX_DETOUR` (25 %) of the direct route, and more than `ROUTE_MIN_DETOUR_MI`,
+     the route is dropped and only the airline is kept (the card shows `NO ROUTE`).
+     `ROUTE_CHECK = False` turns this off.
    - Keeps a per-hex trail (`Feed.trails`, `TRAIL_POINTS`) for the map.
    - Status string `"ok"` or `"Network error (...)"`, shown on the idle screen only when not ok.
 3. **Rendering: simulated LED matrix.** Everything draws onto `LED.surf`, a 160×106
@@ -187,8 +192,8 @@ ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo system
 
 ## Ideas / backlog
 
-- **Route sanity check:** hide adsbdb routes whose origin and destination are both far
-  from the plane's position/track.
+- **Better routes:** a route source that knows today's schedule (FlightAware AeroAPI,
+  Flightradar24 API; both paid) as an optional key in `flightbox.local.json`.
 - **Flight tracker:** given a flight number (IATA→ICAO prefix, e.g. UA→UAL), find that
   callsign in the global feed and show a special live card.
 - Night mode (dim palette or screen off on a schedule), weather/sunset on the idle screen.
