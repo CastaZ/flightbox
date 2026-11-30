@@ -1007,6 +1007,18 @@ _apply_local_settings(warn=True)   # again, so add-on settings can be overridden
 
 
 # --------------------------- main -----------------------------
+def page_keys(pages):
+    """A stable name for each rotation page: the flight's hex for a card, else kind + index."""
+    out, n = [], {}
+    for kind, obj, _ in pages:
+        if kind == "card":
+            out.append(("card", obj.get("hex") or obj.get("callsign")))
+        else:
+            n[kind] = n.get(kind, -1) + 1
+            out.append((kind, n[kind]))
+    return out
+
+
 def main():
     pygame.init()
     flags = pygame.FULLSCREEN if FULLSCREEN else 0
@@ -1028,6 +1040,7 @@ def main():
 
     idx, page_start = 0, time.time()
     idle_turn, idle_for = -1, None   # idle scene shown, and the page_start it was picked for
+    shown = None                     # which page is up (see page_key), so it survives list changes
     popup = None                     # (draw, seconds, still_valid, started) while one takes over
     press_at = None                  # when the current touch started, while held
     holders = [e for e in EXTENSIONS if hasattr(e, "long_press")]
@@ -1042,6 +1055,7 @@ def main():
                     popup = None                   # tap dismisses a pop-up
                 else:
                     idx += 1 if ev.pos[0] > SCREEN_W // 2 else -1
+                    shown = None                   # tapped: go by idx, not the page shown
                 page_start = press_at = time.time()
             elif ev.type == pygame.MOUSEBUTTONUP:
                 press_at = None
@@ -1077,10 +1091,18 @@ def main():
             pages += [("extra", draw, secs) for draw, secs in extra]
             if IDLE_IN_ROTATION or not flights:
                 pages.append(("idle", None, IDLE_PAGE_SECONDS if flights else IDLE_SCENE_SECONDS))
+            # Planes come and go between polls, which shifts the list: stay on the page that
+            # is up (not its old position), and only start over if that page is gone.
+            keys = page_keys(pages)
+            if shown in keys:
+                idx = keys.index(shown)
+            elif shown is not None:
+                page_start = t                     # its plane left: what's there now, from the start
             idx %= len(pages)
             if t - page_start > pages[idx][2]:
                 idx = (idx + 1) % len(pages)
                 page_start = t
+            shown = keys[idx]
             kind, obj, _ = pages[idx]
             if kind == "card":
                 draw_flight(led, obj, idx, len(pages), t)
