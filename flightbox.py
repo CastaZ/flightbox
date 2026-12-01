@@ -937,7 +937,7 @@ def draw_map(led, flights, page_i, n_pages, t):
         led.text(str(num), x + 3, y + 2, WHITE)
     s.set_clip(None)
 
-    # side list: callsign (airline colour) and altitude, the plane's number on the right
+    # side list: number, callsign (airline colour), altitude
     lx = cx + R + 6
     if not flights:
         led.text("NO", lx, GH // 2 - 13, DIM)
@@ -945,11 +945,10 @@ def draw_map(led, flights, page_i, n_pages, t):
     step = (GH - 4) // 6
     for num, f in enumerate(flights[:6], 1):
         y = 2 + (num - 1) * step
-        nw = led.text(str(num), GW - 3, y, WHITE, align="right")
-        room = GW - 3 - nw - 4 - lx
-        led.text(f["callsign"], lx, y, airline_color(f), max_w=room)
+        led.text(str(num), lx, y, WHITE)
+        led.text(f["callsign"], lx + 7, y, airline_color(f), max_w=GW - lx - 8)
         alt = f"{round(f['alt'] * 0.3048)}M" if USE_METRIC else f"{int(f['alt'])}FT"
-        led.text(alt, lx, y + 8, GREY, max_w=room)
+        led.text(alt, lx + 7, y + 8, GREY, max_w=GW - lx - 8)
 
     if n_pages > 1:
         x0 = lx + (GW - lx) // 2 - (n_pages * 4 - 2) // 2
