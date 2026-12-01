@@ -621,6 +621,13 @@ class LED:
         self._text(dest, text, rx + pad, y + (h - 7) // 2, color, 1, "left", None, None)
         return cols(w) if NARROW else w
 
+    def span(self, x1, x2):
+        """(surface, x1, x2) to draw a regular pattern (dots, dashes) from canvas x1 to x2:
+        the real columns on the top layer when squeezed, so its rhythm stays even."""
+        if NARROW:
+            return self.top, real_x(x1), real_x(x2)
+        return self.surf, int(x1), int(x2)
+
     def page_dots(self, n, i, cx, y):
         """n page dots (2x2, 4 apart) centred on canvas x cx, dot i lit. On the top layer
         when squeezed, so every dot and gap stays the same size."""
@@ -985,10 +992,11 @@ def draw_flight(led, f, i, n, t):
     rows = len(SPRITES[kind][0])
     led.sprite(kind, color, px, y + 7 - rows, frame=int(t * 6), scale=2)
     phase = int(t * 8) % 4
-    for x in list(range(x1, px - 2)) + list(range(px + pw + 2, x2 - 3)):   # marching dashes
+    d, a1, a2 = led.span(x1, px - 2)
+    _, b1, b2 = led.span(px + pw + 2, x2 - 3)
+    for x in list(range(a1, a2)) + list(range(b1, b2)):                  # marching dashes
         if (x - phase) % 4 < 2:
-            led.hline(x, x, y + 6, AMBER)
-            led.hline(x, x, y + 7, AMBER)
+            d.fill(AMBER, (x, y + 6, 1, 2))
     for k in range(4):                   # arrow head
         pygame.draw.line(led.surf, AMBER, (x2 - 3 + k, y + 3 + k), (x2 - 3 + k, y + 10 - k))
     if r.get("from_code"):
