@@ -978,7 +978,8 @@ def draw_flight(led, f, i, n, t):
     tx = 2
     if logo is not None:
         bw, bh = LOGO_BOX
-        led.blit_top(logo, 2 + (bw - logo.get_width()) // 2, 2 + (bh - logo.get_height()) // 2)
+        # centred in the header row (above the rule at fy(30))
+        led.blit_top(logo, 2 + (bw - logo.get_width()) // 2, (fy(30) + 1 - logo.get_height()) // 2)
         tx = 2 + bw + 5
     # callsign and airline name sit against the right edge, the logo on the left
     led.text(f["callsign"], GW - 3, fy(3), color, scale=2, align="right", max_w=GW - tx - 3)
