@@ -78,7 +78,10 @@ Everything is in `flightbox.py`, in this order:
    mask from `make_grid_mask()`.
    - **Screen sizes:** `GW×GH` is 160×106 on the 3.5" 480×320 screen (`LED_PITCH` 3) and
      200×120 on a 7" 800×480 (`LED_PITCH` 4; with `PIXEL_ASPECT` 1.076 for its wide pixels,
-     185×120, centred with thin black side bars, so shapes aren't stretched). Lay screens out from `GW`/`GH` (centre on
+     pages are drawn on a 215-column canvas that `LED.frame()` squeezes onto the 200 real
+     columns, so pictures aren't stretched. Text, logos and plane sprites skip the squeeze
+     (`LED.text`/`LED.blit_top` put them on a full-size top layer); size boxes around text
+     with `led.text_width()` and gaps next to text with `cols(n)`, not `len(text) * 6`). Lay screens out from `GW`/`GH` (centre on
      `GW // 2`, anchor bottoms to `GH`), or convert a position from the original
      160×106 design with `fx(x)` / `fy(y)`. Test both: `tools/render_screens.py
      --screen 800x480x4` (→ `shots_200x120/`), `tools/run_window.py --screen 800x480x4`.

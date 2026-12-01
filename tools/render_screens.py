@@ -67,6 +67,8 @@ times = {}
 def bench(name, fn, frames=45):
     t0 = time.perf_counter()
     for k in range(frames):
+        if k == frames - 1:
+            led.frame()                   # start the last frame's top layer (text) fresh
         fn(now + k / 15)
     times[name] = (time.perf_counter() - t0) / frames * 1000
 
@@ -75,7 +77,7 @@ def shot(name):
     screen.fill((0, 0, 0))
     w, h = fb.DRAW_W, fb.GH * fb.LED_PITCH
     ox, oy = (fb.SCREEN_W - w) // 2, (fb.SCREEN_H - h) // 2      # centred, like the real screen
-    screen.blit(pygame.transform.scale(led.surf, (w, h)), (ox, oy))
+    screen.blit(pygame.transform.scale(led.frame(), (w, h)), (ox, oy))
     screen.blit(mask, (ox, oy))
     pygame.image.save(screen, os.path.join(out, f"{name}.png"))
 

@@ -43,8 +43,8 @@ ROTATE_SECONDS = 8          # auto-advance to next flight
 SCREEN_W, SCREEN_H = 480, 320  # 3.5" screen; a 7" 800x480 uses LED_PITCH 4 (200x120 LEDs)
 LED_PITCH = 3               # screen pixels per simulated LED (3 -> 160x106 LEDs)
 PIXEL_ASPECT = 1.0          # screen pixel width / height. 7" 800x480 panels are ~1.076 (154x86 mm):
-                            # fewer LED columns then, centred with thin black side bars, so shapes
-                            # aren't stretched and every LED stays the same size
+                            # pictures are then drawn that much narrower so they aren't stretched
+                            # (text keeps its normal 5x7 font)
 LED_ROUND_DOTS = False      # round the corners of big (pitch >= 4) LEDs; square keeps 1-LED
                             # details (eyes, stars) looking like dots instead of crosses
 FULLSCREEN = True           # set False to test in a window on your PC
@@ -99,8 +99,54 @@ if os.environ.get("FLIGHTBOX_SCREEN"):     # e.g. "800x480x4": test another scre
 
 # LED grid size. Every screen lays itself out from GW x GH (160x106 on the 3.5" screen,
 # 200x120 on the 7"), so positions are relative to these, not fixed numbers.
-GW, GH = int(SCREEN_W / PIXEL_ASPECT) // LED_PITCH, SCREEN_H // LED_PITCH
-DRAW_W = GW * LED_PITCH          # width the LEDs cover, centred on the screen
+# With wide pixels (PIXEL_ASPECT > 1) pages are drawn on a wider canvas (GW columns, 215 on
+# the 7") that LED.frame() squeezes onto the real GW_REAL columns (200), so pictures come out
+# narrower and look right on the glass. Text, logos and plane sprites skip the squeeze: they go
+# on a full-size top layer instead (see LED.text / LED.blit_top).
+GW_REAL, GH = SCREEN_W // LED_PITCH, SCREEN_H // LED_PITCH
+GW = round(GW_REAL * PIXEL_ASPECT) if PIXEL_ASPECT != 1.0 else GW_REAL
+NARROW = GW != GW_REAL
+DRAW_W = GW_REAL * LED_PITCH     # width the LEDs cover, centred on the screen
+
+
+def real_x(x):
+    """Canvas x -> column on the glass."""
+    return round(x * GW_REAL / GW)
+
+
+def cols(n):
+    """n columns on the glass, in canvas columns: for gaps next to text, which isn't squeezed."""
+    return round(n * GW / GW_REAL)
+
+
+_narrowed = {}
+
+
+def narrow_img(img, key=None):
+    """img squeezed by GW_REAL/GW, dropping the columns that differ least from their left
+    neighbour (flat fills, not eyes or edges), so pixel art keeps its details. Cached by key."""
+    if not NARROW:
+        return img
+    k = key if key is not None else id(img)
+    if k in _narrowed:
+        return _narrowed[k]
+    w, h = img.get_size()
+    n = round(w * (1 - GW_REAL / GW))
+    cols = [[tuple(img.get_at((x, y))) for y in range(h)] for x in range(w)]
+    cost = [sum(abs(a - b) for p, q in zip(cols[x], cols[x - 1]) for a, b in zip(p, q))
+            if x else 10 ** 9 for x in range(w)]
+    drop = set()
+    for x in sorted(range(w), key=lambda x: (cost[x], abs(x - w / 2))):
+        if len(drop) >= n:
+            break
+        if x - 1 not in drop and x + 1 not in drop:
+            drop.add(x)
+    keep = [x for x in range(w) if x not in drop]
+    out = pygame.Surface((len(keep), h), pygame.SRCALPHA)
+    for nx, x in enumerate(keep):
+        out.blit(img, (nx, 0), (x, 0, 1, h))
+    _narrowed[k] = out
+    return out
 
 
 def fx(x):
@@ -481,10 +527,37 @@ def clean(text):
 class LED:
     def __init__(self):
         self.surf = pygame.Surface((GW, GH))
+        # full-size layer for text and sprites when the canvas is squeezed (see GW_REAL)
+        self.top = pygame.Surface((GW_REAL, GH), pygame.SRCALPHA) if NARROW else None
         self._glyphs, self._texts, self._sprites = {}, {}, {}
 
     def clear(self):
         self.surf.fill(OFF)
+
+    def frame(self):
+        """The finished picture, GW_REAL x GH: the canvas squeezed onto the real columns with
+        the top layer on it. Starts the next frame's top layer fresh."""
+        if not NARROW:
+            return self.surf
+        out = pygame.transform.scale(self.surf, (GW_REAL, GH))
+        out.blit(self.top, (0, 0))
+        self.top.fill((0, 0, 0, 0))
+        return out
+
+    def blit_top(self, img, x, y, key=None):
+        """Blit a picture (logo, sprite) at canvas (x, y), narrowed once instead of squeezed
+        with the page, so it keeps its details and doesn't wobble as it moves."""
+        if not NARROW:
+            self.surf.blit(img, (x, y))
+            return img.get_width()
+        n = narrow_img(img, key)
+        self.top.blit(n, (real_x(x + img.get_width() / 2) - n.get_width() // 2, y))
+        return img.get_width()
+
+    def text_width(self, text, scale=1):
+        """Width of text in canvas columns."""
+        w = self.text_surf(clean(text), WHITE, scale).get_width()
+        return round(w * GW / GW_REAL) if NARROW else w
 
     def glyph(self, ch, color):
         key = (ch, color)
@@ -521,7 +594,16 @@ class LED:
         return self._texts[key]
 
     def text(self, text, x, y, color, scale=1, align="left", max_w=None, scroll_t=None):
-        """Draw text. If it is wider than max_w it scrolls (marquee) or is cut."""
+        """Draw text. If it is wider than max_w it scrolls (marquee) or is cut.
+        Returns its width in canvas columns."""
+        if NARROW:        # normal-width letters on the top layer, at the squeezed position
+            k = GW_REAL / GW
+            w = self._text(self.top, text, real_x(x), y, color, scale, align,
+                           None if max_w is None else max(1, int(max_w * k)), scroll_t)
+            return round(w / k)
+        return self._text(self.surf, text, x, y, color, scale, align, max_w, scroll_t)
+
+    def _text(self, dest, text, x, y, color, scale, align, max_w, scroll_t):
         text = clean(text)
         s = self.text_surf(text, color, scale)
         w = s.get_width()
@@ -531,10 +613,10 @@ class LED:
                     x -= max_w
                 gap = 18 * scale
                 off = int(scroll_t * 14) % (w + gap)
-                self.surf.set_clip(pygame.Rect(x, y, max_w, s.get_height()))
-                self.surf.blit(s, (x - off, y))
-                self.surf.blit(s, (x - off + w + gap, y))
-                self.surf.set_clip(None)
+                dest.set_clip(pygame.Rect(x, y, max_w, s.get_height()))
+                dest.blit(s, (x - off, y))
+                dest.blit(s, (x - off + w + gap, y))
+                dest.set_clip(None)
                 return max_w
             n = max(0, (max_w + scale) // (6 * scale))
             s = self.text_surf(text[:n], color, scale)
@@ -543,7 +625,7 @@ class LED:
             x -= w // 2
         elif align == "right":
             x -= w
-        self.surf.blit(s, (x, y))
+        dest.blit(s, (x, y))
         return w
 
     def sprite(self, kind, color, x, y, frame=0, scale=1):
@@ -560,7 +642,7 @@ class LED:
             if scale > 1:
                 s = pygame.transform.scale(s, (SPRITE_W * scale, 12 * scale))
             self._sprites[key] = s
-        self.surf.blit(self._sprites[key], (x, y))
+        self.blit_top(self._sprites[key], x, y, key=("sprite",) + key)
 
     def hline(self, x1, x2, y, color):
         pygame.draw.line(self.surf, color, (x1, y), (x2, y))
@@ -569,11 +651,11 @@ class LED:
 def make_grid_mask():
     """Black mask with a transparent hole for each LED, giving the dot-matrix look."""
     p = LED_PITCH
-    mask = pygame.Surface((GW * p, GH * p), pygame.SRCALPHA)
+    mask = pygame.Surface((GW_REAL * p, GH * p), pygame.SRCALPHA)
     mask.fill((0, 0, 0, 255))
     d = max(1, p - 1)
     for gy in range(GH):
-        for gx in range(GW):
+        for gx in range(GW_REAL):
             mask.fill((0, 0, 0, 0), (gx * p, gy * p, d, d))
             if d >= 3 and LED_ROUND_DOTS:   # optional rounded corners on bigger LEDs
                 for cx, cy in ((0, 0), (d - 1, 0), (0, d - 1), (d - 1, d - 1)):
@@ -683,13 +765,14 @@ def draw_weather(led, x, y, align="left", t=0.0, color=None, scale=1):
         return 0
     text = f"{round(cur['temp'])}"
     k = scale
-    tw = led.text_surf(clean(text), WHITE, k).get_width()
+    tw = led.text_width(text, k)
     w = (9 + 3 + 3) * k + tw                           # icon, gap, number, degree sign
     if align == "center":
         x -= w // 2
     elif align == "right":
         x -= w
-    led.surf.blit(weather_icon(weather_kind(cur["code"], cur["day"]), int(t * 2), k), (x, y))
+    kind = weather_kind(cur["code"], cur["day"])
+    led.blit_top(weather_icon(kind, int(t * 2), k), x, y, key=("wx", kind, int(t * 2) % 2, k))
     led.text(text, x + 12 * k, y, color or WHITE, scale=k)
     led.surf.fill(color or WHITE, (x + 12 * k + tw + k, y, 2 * k, 2 * k))   # degree sign
     return w
@@ -809,7 +892,7 @@ def draw_flight(led, f, i, n, t):
     tx = 2
     if logo is not None:
         bw, bh = LOGO_BOX
-        led.surf.blit(logo, (2 + (bw - logo.get_width()) // 2, 2 + (bh - logo.get_height()) // 2))
+        led.blit_top(logo, 2 + (bw - logo.get_width()) // 2, 2 + (bh - logo.get_height()) // 2)
         tx = 2 + bw + 5
     # callsign and airline name sit against the right edge, the logo on the left
     led.text(f["callsign"], GW - 3, fy(3), color, scale=2, align="right", max_w=GW - tx - 3)
@@ -851,7 +934,7 @@ def draw_flight(led, f, i, n, t):
 
     # Aircraft type
     typ = f["type"] or "AIRCRAFT TYPE UNKNOWN"
-    if led.text_surf(clean(typ), AMBER).get_width() <= GW - 8:
+    if led.text_width(typ) <= GW - 8:
         led.text(typ, GW // 2, fy(93), AMBER, align="center")
     else:
         led.text(typ, 4, fy(93), AMBER, max_w=GW - 8, scroll_t=t)
@@ -938,14 +1021,14 @@ def draw_map(led, flights, page_i, n_pages, t):
     step = (GH - 4) // 6
     if flights:                                 # push the list against the right edge
         alts = [f"{round(f['alt'] * 0.3048)}M" if USE_METRIC else f"{int(f['alt'])}FT" for f in flights[:6]]
-        widest = max(len(x) for x in [f["callsign"] for f in flights[:6]] + alts) * 6 - 1
-        lx = max(lx, GW - 3 - 7 - widest)
+        widest = max(led.text_width(x) for x in [f["callsign"] for f in flights[:6]] + alts)
+        lx = max(lx, GW - cols(3 + 7) - widest)
     for num, f in enumerate(flights[:6], 1):
         y = 2 + (num - 1) * step
         led.text(str(num), lx, y, WHITE)
-        led.text(f["callsign"], lx + 7, y, airline_color(f), max_w=GW - lx - 8)
+        led.text(f["callsign"], lx + cols(7), y, airline_color(f), max_w=GW - lx - cols(8))
         alt = f"{round(f['alt'] * 0.3048)}M" if USE_METRIC else f"{int(f['alt'])}FT"
-        led.text(alt, lx + 7, y + 8, GREY, max_w=GW - lx - 8)
+        led.text(alt, lx + cols(7), y + 8, GREY, max_w=GW - lx - cols(8))
 
     if n_pages > 1:
         x0 = lx + (GW - lx) // 2 - (n_pages * 4 - 2) // 2
@@ -1129,7 +1212,7 @@ def main():
             led.surf.fill(AMBER, (0, GH - 2, int(GW * frac), 2))
 
         screen.fill((0, 0, 0))
-        screen.blit(pygame.transform.scale(led.surf, (DRAW_W, GH * LED_PITCH)), (ox, oy))
+        screen.blit(pygame.transform.scale(led.frame(), (DRAW_W, GH * LED_PITCH)), (ox, oy))
         screen.blit(mask, (ox, oy))
         pygame.display.flip()
         clock.tick(15)
