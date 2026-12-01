@@ -604,6 +604,14 @@ class LED:
         self._text(dest, text, rx + pad, y + (h - 7) // 2, color, 1, "left", None, None)
         return cols(w) if NARROW else w
 
+    def page_dots(self, n, i, cx, y):
+        """n page dots (2x2, 4 apart) centred on canvas x cx, dot i lit. On the top layer
+        when squeezed, so every dot and gap stays the same size."""
+        dest, cx = (self.top, real_x(cx)) if NARROW else (self.surf, cx)
+        x0 = cx - (n * 4 - 2) // 2
+        for k in range(n):
+            pygame.draw.rect(dest, WHITE if k == i else DIM, (x0 + k * 4, y, 2, 2))
+
     def text_width(self, text, scale=1):
         """Width of text in canvas columns."""
         w = self.text_surf(clean(text), WHITE, scale).get_width()
@@ -991,9 +999,7 @@ def draw_flight(led, f, i, n, t):
 
     # page dots: which of the nearby flights this is
     if n > 1:
-        x0 = GW // 2 - (n * 4 - 2) // 2
-        for k in range(n):
-            pygame.draw.rect(led.surf, WHITE if k == i else DIM, (x0 + k * 4, GH - 3, 2, 2))
+        led.page_dots(n, i, GW // 2, GH - 3)
 
 
 def _project(lat, lon, cx, cy, radius):
@@ -1081,9 +1087,7 @@ def draw_map(led, flights, page_i, n_pages, t):
         led.text(alt, lx + cols(7), y + 8, GREY, max_w=GW - lx - cols(8))
 
     if n_pages > 1:
-        x0 = lx + (GW - lx) // 2 - (n_pages * 4 - 2) // 2
-        for k in range(n_pages):
-            pygame.draw.rect(s, WHITE if k == page_i else DIM, (x0 + k * 4, GH - 3, 2, 2))
+        led.page_dots(n_pages, page_i, lx + (GW - lx) // 2, GH - 3)
 
 
 
