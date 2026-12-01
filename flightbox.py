@@ -943,6 +943,10 @@ def draw_map(led, flights, page_i, n_pages, t):
         led.text("NO", lx, GH // 2 - 13, DIM)
         led.text("TRAFFIC", lx, GH // 2 - 4, DIM)
     step = (GH - 4) // 6
+    if flights:                                 # push the list against the right edge
+        alts = [f"{round(f['alt'] * 0.3048)}M" if USE_METRIC else f"{int(f['alt'])}FT" for f in flights[:6]]
+        widest = max(len(x) for x in [f["callsign"] for f in flights[:6]] + alts) * 6 - 1
+        lx = max(lx, GW - 3 - 7 - widest)
     for num, f in enumerate(flights[:6], 1):
         y = 2 + (num - 1) * step
         led.text(str(num), lx, y, WHITE)
