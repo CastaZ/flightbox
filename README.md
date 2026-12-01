@@ -104,7 +104,7 @@ Everything is in `flightbox.py`, in this order:
    - Weather: the `Weather` thread (`weather`, started in `main` if `WEATHER`) polls
      Open-Meteo (free, no key) every `WEATHER_POLL_SECONDS` for temperature + WMO code at
      `HOME_LAT/LON` rounded to 0.1° (~10 km). `draw_weather(led, x, y, align, t, scale=1)`
-     draws a 9×7 pixel icon (`WEATHER_ICONS`, 2 frames, via `weather_kind()`) and "58 F"
+     draws a 9×7 pixel icon (`WEATHER_ICONS`, 2 frames, via `weather_kind()`) and "58F"
      (°F, or °C with `USE_METRIC`); it draws nothing and returns 0 when there's no fresh
      data (`WEATHER_MAX_AGE`). Scenes call it where they have room.
 4. **Add-ons:** see below.
