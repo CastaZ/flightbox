@@ -626,6 +626,18 @@ class LED:
         self.protected = []
         return out
 
+    def dim(self, k):
+        """Darken everything drawn so far by k (0 = unchanged, 1 = black): the canvas and,
+        when squeezed, the top layer too (text, sprites), for fades."""
+        if k <= 0:
+            return
+        black = pygame.Surface((GW, GH))
+        black.set_alpha(int(255 * min(1.0, k)))
+        self.surf.blit(black, (0, 0))
+        if NARROW:
+            m = int(255 * (1 - min(1.0, k)))
+            self.top.fill((m, m, m, 255), special_flags=pygame.BLEND_RGBA_MULT)
+
     def protect(self, x0, x1):
         """Keep canvas columns x0..x1 unsqueezed this frame (a character's face), when
         squeezed: the dropped columns move just outside."""
