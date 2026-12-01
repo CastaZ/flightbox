@@ -610,10 +610,17 @@ class LED:
         # full-size layer for text and sprites when the canvas is squeezed (see GW_REAL)
         self.top = pygame.Surface((GW_REAL, GH), pygame.SRCALPHA) if NARROW else None
         self.protected = []             # canvas spans to keep unsqueezed this frame
+        self.hires = []                 # full-resolution pictures over the LEDs (add_hires)
         self._glyphs, self._texts, self._sprites = {}, {}, {}
 
     def clear(self):
         self.surf.fill(OFF)
+        self.hires = []
+
+    def add_hires(self, fn):
+        """fn(screen, rect) draws a smooth, full-resolution picture over the LED grid this
+        frame (rect = where the LEDs are on the screen). Cleared by clear()."""
+        self.hires.append(fn)
 
     def frame(self):
         """The finished picture, GW_REAL x GH: the canvas squeezed onto the real columns with
@@ -1289,7 +1296,9 @@ def main():
                 pygame.quit()
                 return
             if ev.type == pygame.MOUSEBUTTONDOWN:  # touch arrives as a mouse click
-                if popup and getattr(popup[0], "sticky", False):
+                if popup and hasattr(popup[0], "on_tap"):
+                    popup[0].on_tap()              # the pop-up handles taps itself
+                elif popup and getattr(popup[0], "sticky", False):
                     pass                           # a sticky pop-up can't be tapped away
                 elif popup:
                     popup = None                   # tap dismisses a pop-up
@@ -1365,6 +1374,9 @@ def main():
         screen.fill((0, 0, 0))
         screen.blit(pygame.transform.scale(led.frame(), (DRAW_W, GH * LED_PITCH)), (ox, oy))
         screen.blit(mask, (ox, oy))
+        for fn in led.hires:                        # smooth pictures over the LED grid
+            fn(screen, pygame.Rect(ox, oy, DRAW_W, GH * LED_PITCH))
+        led.hires = []
         pygame.display.flip()
         clock.tick(15)
 

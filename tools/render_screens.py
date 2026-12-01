@@ -79,6 +79,8 @@ def shot(name):
     ox, oy = (fb.SCREEN_W - w) // 2, (fb.SCREEN_H - h) // 2      # centred, like the real screen
     screen.blit(pygame.transform.scale(led.frame(), (w, h)), (ox, oy))
     screen.blit(mask, (ox, oy))
+    for fn in getattr(led, "hires", []):
+        fn(screen, pygame.Rect(ox, oy, w, h))
     pygame.image.save(screen, os.path.join(out, f"{name}.png"))
 
 
