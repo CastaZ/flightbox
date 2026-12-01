@@ -913,15 +913,15 @@ def weather_icon(kind, frame=0, scale=1):
 
 
 def draw_weather(led, x, y, align="left", t=0.0, color=None, scale=1):
-    """Weather icon + temperature ("[icon] 58°") at (x, y), 7*scale px tall. Returns its
+    """Weather icon + temperature ("[icon] 58F") at (x, y), 7*scale px tall. Returns its
     width, 0 when there's no fresh weather (nothing is drawn)."""
     cur = weather.get() if WEATHER else None
     if not cur:
         return 0
-    text = f"{round(cur['temp'])}"
+    text = f"{round(cur['temp'])}{'C' if USE_METRIC else 'F'}"
     k = scale
     tw = led.text_width(text, k)
-    w = (9 + 3 + 3) * k + tw                           # icon, gap, number, degree sign
+    w = (9 + 3) * k + tw                               # icon, gap, number + unit
     if align == "center":
         x -= w // 2
     elif align == "right":
@@ -929,7 +929,6 @@ def draw_weather(led, x, y, align="left", t=0.0, color=None, scale=1):
     kind = weather_kind(cur["code"], cur["day"])
     led.blit_top(weather_icon(kind, int(t * 2), k), x, y, key=("wx", kind, int(t * 2) % 2, k))
     led.text(text, x + 12 * k, y, color or WHITE, scale=k)
-    led.surf.fill(color or WHITE, (x + 12 * k + tw + k, y, 2 * k, 2 * k))   # degree sign
     return w
 
 
