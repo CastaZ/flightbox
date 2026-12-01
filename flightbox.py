@@ -591,6 +591,19 @@ class LED:
         self.top.blit(n, (real_x(x + img.get_width() / 2) - n.get_width() // 2, y))
         return img.get_width()
 
+    def text_box(self, text, x, y, color, bg, pad=3, h=9, border=None):
+        """Text on a filled box (a sign) whose left edge is at canvas x, padded pad LEDs on
+        each side on the glass. Box and letters go on the same layer, so they always line up.
+        Returns the box width in canvas columns."""
+        dest, rx = (self.top, real_x(x)) if NARROW else (self.surf, x)
+        w = self.text_surf(clean(text), color).get_width() + 2 * pad
+        if bg is not None:
+            pygame.draw.rect(dest, bg, (rx, y, w, h))
+        if border:
+            pygame.draw.rect(dest, border, (rx, y, w, h), 1)
+        self._text(dest, text, rx + pad, y + (h - 7) // 2, color, 1, "left", None, None)
+        return cols(w) if NARROW else w
+
     def text_width(self, text, scale=1):
         """Width of text in canvas columns."""
         w = self.text_surf(clean(text), WHITE, scale).get_width()
