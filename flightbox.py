@@ -1271,7 +1271,9 @@ def main():
                 pygame.quit()
                 return
             if ev.type == pygame.MOUSEBUTTONDOWN:  # touch arrives as a mouse click
-                if popup:
+                if popup and getattr(popup[0], "sticky", False):
+                    pass                           # a sticky pop-up can't be tapped away
+                elif popup:
                     popup = None                   # tap dismisses a pop-up
                 else:
                     idx += 1 if ev.pos[0] > SCREEN_W // 2 else -1
@@ -1285,13 +1287,16 @@ def main():
         t = time.time()
         if press_at and not pygame.mouse.get_pressed()[0]:
             press_at = None                        # release we didn't get an event for
+        if press_at and popup and getattr(popup[0], "sticky", False):
+            press_at = None                        # no long press over a sticky pop-up
         if press_at and t - press_at >= LONG_PRESS_SECONDS:
             press_at = None
             for ext in holders:
                 new = ext.long_press()
                 if new:
                     popup = (*new, t)
-        for ext in EXTENSIONS:
+        # a sticky pop-up (draw.sticky = True) plays to the end: others wait their turn
+        for ext in [] if popup and getattr(popup[0], "sticky", False) else EXTENSIONS:
             new = ext.take_popup() if hasattr(ext, "take_popup") else None
             if new:
                 popup = (*new, t)
