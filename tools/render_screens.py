@@ -73,7 +73,7 @@ def bench(name, fn, frames=45):
 
 def shot(name):
     screen.fill((0, 0, 0))
-    w, h = fb.GW * fb.LED_PITCH, fb.GH * fb.LED_PITCH
+    w, h = fb.DRAW_W, fb.GH * fb.LED_PITCH
     screen.blit(pygame.transform.scale(led.surf, (w, h)), (0, 0))
     screen.blit(mask, (0, 0))
     pygame.image.save(screen, os.path.join(out, f"{name}.png"))
