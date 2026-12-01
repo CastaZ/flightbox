@@ -151,18 +151,24 @@ _narrowed = {}
 _drop_sets = {}
 
 
-def narrow_img(img, key=None, group=None):
+def narrow_img(img, key=None, group=None, drop=None):
     """img squeezed by GW_REAL/GW, dropping the columns that differ least from their left
     neighbour (flat fills, not eyes or edges), so pixel art keeps its details. Cached by key.
     Images sharing a group (the frames of one animated character) drop the same columns, so
-    a face doesn't change from frame to frame. key=False: drawn fresh each frame, not cached."""
+    a face doesn't change from frame to frame. key=False: drawn fresh each frame, not cached.
+    drop: the columns to take out, chosen by hand (e.g. the middle of a face, to keep it
+    symmetric). Each dropped column is merged into the one on its left, keeping whichever
+    pixel stands out more, so 1-LED details survive."""
     if not NARROW:
         return img
     k = key if key is not None else id(img)
     if k is not False and k in _narrowed:
         return _narrowed[k]
     w, h = img.get_size()
-    drop = _drop_sets.get((group, w)) if group is not None else None
+    if drop is not None:
+        drop = set(drop)
+    elif group is not None:
+        drop = _drop_sets.get((group, w))
     if drop is None:
         n = round(w * (1 - GW_REAL / GW))
         cols = [[tuple(img.get_at((x, y))) for y in range(h)] for x in range(w)]
@@ -176,10 +182,20 @@ def narrow_img(img, key=None, group=None):
                 drop.add(x)
         if group is not None:
             _drop_sets[(group, w)] = drop
+    src = img.copy()
+    for d in sorted(drop):                         # merge d into d - 1
+        if d < 1:
+            continue
+        for y in range(h):
+            pk, pd = src.get_at((d - 1, y)), src.get_at((d, y))
+            l, r = src.get_at((max(d - 2, 0), y)), src.get_at((min(d + 1, w - 1), y))
+            ref = [(a + b) / 2 for a, b in zip(l, r)]
+            if sum(abs(a - b) for a, b in zip(pd, ref)) > sum(abs(a - b) for a, b in zip(pk, ref)):
+                src.set_at((d - 1, y), pd)
     keep = [x for x in range(w) if x not in drop]
     out = pygame.Surface((len(keep), h), pygame.SRCALPHA)
     for nx, x in enumerate(keep):
-        out.blit(img, (nx, 0), (x, 0, 1, h))
+        out.blit(src, (nx, 0), (x, 0, 1, h))
     if k is not False:
         _narrowed[k] = out
     return out
@@ -580,7 +596,7 @@ class LED:
         self.top.fill((0, 0, 0, 0))
         return out
 
-    def blit_top(self, img, x, y, key=None, group=None, narrow=True):
+    def blit_top(self, img, x, y, key=None, group=None, narrow=True, drop=None):
         """Blit a picture (logo, sprite, moving character) at canvas (x, y), narrowed once
         instead of squeezed with the page, so it keeps its details and doesn't change as it
         moves. Pass the same group for all frames of one character. narrow=False keeps its
@@ -588,7 +604,7 @@ class LED:
         if not NARROW:
             self.surf.blit(img, (x, y))
             return img.get_width()
-        n = narrow_img(img, key, group) if narrow else img
+        n = narrow_img(img, key, group, drop) if narrow else img
         self.top.blit(n, (real_x(x + img.get_width() / 2) - n.get_width() // 2, y))
         return img.get_width()
 
