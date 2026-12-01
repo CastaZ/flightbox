@@ -676,6 +676,24 @@ class LED:
             return self.top, real_x(x1), real_x(x2)
         return self.surf, int(x1), int(x2)
 
+    def circle(self, color, cx, cy, r, clip=None):
+        """A filled circle of radius r centred on canvas (cx, cy). When squeezed it goes on the
+        top layer as an evenly narrowed oval, so it looks round on the glass instead of
+        losing one column on one side. clip: canvas rect (x, y, w, h) to keep it inside."""
+        if not NARROW:
+            if clip:
+                self.surf.set_clip(pygame.Rect(clip))
+            pygame.draw.circle(self.surf, color, (round(cx), round(cy)), r)
+            self.surf.set_clip(None)
+            return
+        h = 2 * r + 1
+        w = max(1, round(h * GW_REAL / GW))
+        if clip:
+            x0, x1 = real_x(clip[0]), real_x(clip[0] + clip[2])
+            self.top.set_clip(pygame.Rect(x0, clip[1], x1 - x0, clip[3]))
+        pygame.draw.ellipse(self.top, color, (real_x(cx) - w // 2, round(cy) - r, w, h))
+        self.top.set_clip(None)
+
     def page_dots(self, n, i, cx, y):
         """n page dots (2x2, 4 apart) centred on canvas x cx, dot i lit. On the top layer
         when squeezed, so every dot and gap stays the same size."""
