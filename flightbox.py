@@ -126,14 +126,38 @@ def real_x(x):
     return round(x * GW_REAL / GW)
 
 
-def squeeze(surf):
-    """The GW-column canvas onto GW_REAL columns (see NARROW_DROP)."""
+def _drops(protect):
+    """NARROW_DROP with any column inside a protected span (x0, x1) moved to the nearest free
+    column outside all spans, so what's in them (a face) keeps its full-width drawing."""
+    if not protect:
+        return NARROW_DROP
+    bad = lambda c: c < 1 or c >= GW or any(x0 <= c <= x1 for x0, x1 in protect)
+    out = []
+    for d in NARROW_DROP:
+        if not bad(d):
+            out.append(d)
+    for d in NARROW_DROP:
+        if bad(d):
+            for k in range(1, GW):
+                for c in (d - k, d + k):
+                    if not bad(c) and all(abs(c - o) > 1 for o in out):
+                        out.append(c)
+                        break
+                else:
+                    continue
+                break
+    return sorted(out)
+
+
+def squeeze(surf, protect=()):
+    """The GW-column canvas onto GW_REAL columns (see NARROW_DROP). protect: canvas spans
+    (x0, x1) left unsqueezed."""
     try:
         import numpy as np
     except ImportError:              # no numpy: plain nearest-neighbour squeeze
         return pygame.transform.scale(surf, (GW_REAL, GH))
     a = pygame.surfarray.array3d(surf).astype(np.int16)          # (GW, GH, 3)
-    d = np.array(NARROW_DROP)
+    d = np.array(_drops(protect))
     k, left, right = d - 1, np.maximum(d - 2, 0), np.minimum(d + 1, GW - 1)
     ref = (a[left] + a[right]) // 2
     pick_d = np.abs(a[d] - ref).sum(-1) > np.abs(a[k] - ref).sum(-1)
@@ -585,6 +609,7 @@ class LED:
         self.surf = pygame.Surface((GW, GH))
         # full-size layer for text and sprites when the canvas is squeezed (see GW_REAL)
         self.top = pygame.Surface((GW_REAL, GH), pygame.SRCALPHA) if NARROW else None
+        self.protected = []             # canvas spans to keep unsqueezed this frame
         self._glyphs, self._texts, self._sprites = {}, {}, {}
 
     def clear(self):
@@ -595,10 +620,17 @@ class LED:
         the top layer on it. Starts the next frame's top layer fresh."""
         if not NARROW:
             return self.surf
-        out = squeeze(self.surf)
+        out = squeeze(self.surf, self.protected)
         out.blit(self.top, (0, 0))
         self.top.fill((0, 0, 0, 0))
+        self.protected = []
         return out
+
+    def protect(self, x0, x1):
+        """Keep canvas columns x0..x1 unsqueezed this frame (a character's face), when
+        squeezed: the dropped columns move just outside."""
+        if NARROW:
+            self.protected.append((int(x0), int(x1)))
 
     def blit_top(self, img, x, y, key=None, group=None, narrow=True, drop=None):
         """Blit a picture (logo, sprite, moving character) at canvas (x, y), narrowed once
