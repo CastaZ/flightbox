@@ -819,9 +819,10 @@ def draw_flight(led, f, i, n, t):
         bw, bh = LOGO_BOX
         led.surf.blit(logo, (2 + (bw - logo.get_width()) // 2, 2 + (bh - logo.get_height()) // 2))
         tx = 2 + bw + 5
-    led.text(f["callsign"], tx, fy(3), color, scale=2, max_w=GW - tx - 2)
+    # callsign and airline name sit against the right edge, the logo on the left
+    led.text(f["callsign"], GW - 3, fy(3), color, scale=2, align="right", max_w=GW - tx - 3)
     airline = r.get("airline") or f["reg"] or "UNKNOWN AIRLINE"
-    led.text(airline, tx, fy(20), WHITE, max_w=GW - tx - 2, scroll_t=t)
+    led.text(airline, GW - 3, fy(20), WHITE, align="right", max_w=GW - tx - 3, scroll_t=t)
     led.hline(2, GW - 3, fy(30), RULE)
 
     # Route: FROM --- [plane icon] ---> TO
