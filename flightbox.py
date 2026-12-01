@@ -580,14 +580,15 @@ class LED:
         self.top.fill((0, 0, 0, 0))
         return out
 
-    def blit_top(self, img, x, y, key=None, group=None):
+    def blit_top(self, img, x, y, key=None, group=None, narrow=True):
         """Blit a picture (logo, sprite, moving character) at canvas (x, y), narrowed once
         instead of squeezed with the page, so it keeps its details and doesn't change as it
-        moves. Pass the same group for all frames of one character."""
+        moves. Pass the same group for all frames of one character. narrow=False keeps its
+        full width (for art that looks better unsqueezed)."""
         if not NARROW:
             self.surf.blit(img, (x, y))
             return img.get_width()
-        n = narrow_img(img, key, group)
+        n = narrow_img(img, key, group) if narrow else img
         self.top.blit(n, (real_x(x + img.get_width() / 2) - n.get_width() // 2, y))
         return img.get_width()
 
