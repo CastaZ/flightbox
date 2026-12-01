@@ -43,7 +43,8 @@ ROTATE_SECONDS = 8          # auto-advance to next flight
 SCREEN_W, SCREEN_H = 480, 320  # 3.5" screen; a 7" 800x480 uses LED_PITCH 4 (200x120 LEDs)
 LED_PITCH = 3               # screen pixels per simulated LED (3 -> 160x106 LEDs)
 PIXEL_ASPECT = 1.0          # screen pixel width / height. 7" 800x480 panels are ~1.076 (154x86 mm):
-                            # more LED columns then fill the width so shapes aren't stretched
+                            # fewer LED columns then, centred with thin black side bars, so shapes
+                            # aren't stretched and every LED stays the same size
 LED_ROUND_DOTS = False      # round the corners of big (pitch >= 4) LEDs; square keeps 1-LED
                             # details (eyes, stars) looking like dots instead of crosses
 FULLSCREEN = True           # set False to test in a window on your PC
@@ -98,15 +99,8 @@ if os.environ.get("FLIGHTBOX_SCREEN"):     # e.g. "800x480x4": test another scre
 
 # LED grid size. Every screen lays itself out from GW x GH (160x106 on the 3.5" screen,
 # 200x120 on the 7"), so positions are relative to these, not fixed numbers.
-GW, GH = int(SCREEN_W * PIXEL_ASPECT) // LED_PITCH, SCREEN_H // LED_PITCH
-# width the LEDs are drawn over: whole LEDs of LED_PITCH, or (wide pixels) the full width,
-# columns then 1 px narrower here and there so the LEDs come out square on the glass
-DRAW_W = GW * LED_PITCH if PIXEL_ASPECT == 1.0 else SCREEN_W
-
-
-def led_col_x(k):
-    """Screen x where LED column k starts (matches pygame's nearest-neighbour scale)."""
-    return -(-k * DRAW_W // GW)
+GW, GH = int(SCREEN_W / PIXEL_ASPECT) // LED_PITCH, SCREEN_H // LED_PITCH
+DRAW_W = GW * LED_PITCH          # width the LEDs cover, centred on the screen
 
 
 def fx(x):
@@ -575,17 +569,15 @@ class LED:
 def make_grid_mask():
     """Black mask with a transparent hole for each LED, giving the dot-matrix look."""
     p = LED_PITCH
-    mask = pygame.Surface((DRAW_W, GH * p), pygame.SRCALPHA)
+    mask = pygame.Surface((GW * p, GH * p), pygame.SRCALPHA)
     mask.fill((0, 0, 0, 255))
     d = max(1, p - 1)
-    for gx in range(GW):
-        x = led_col_x(gx)
-        dw = max(1, led_col_x(gx + 1) - x - 1)
-        for gy in range(GH):
-            mask.fill((0, 0, 0, 0), (x, gy * p, dw, d))
-            if d >= 3 and dw >= 3 and LED_ROUND_DOTS:   # optional rounded corners on bigger LEDs
-                for cx, cy in ((0, 0), (dw - 1, 0), (0, d - 1), (dw - 1, d - 1)):
-                    mask.set_at((x + cx, gy * p + cy), (0, 0, 0, 255))
+    for gy in range(GH):
+        for gx in range(GW):
+            mask.fill((0, 0, 0, 0), (gx * p, gy * p, d, d))
+            if d >= 3 and LED_ROUND_DOTS:   # optional rounded corners on bigger LEDs
+                for cx, cy in ((0, 0), (d - 1, 0), (0, d - 1), (d - 1, d - 1)):
+                    mask.set_at((gx * p + cx, gy * p + cy), (0, 0, 0, 255))
     return mask
 
 
