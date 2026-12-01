@@ -109,9 +109,37 @@ NARROW = GW != GW_REAL
 DRAW_W = GW_REAL * LED_PITCH     # width the LEDs cover, centred on the screen
 
 
+# The squeeze drops NARROW_DROP canvas columns, evenly spread; each is merged into the column
+# on its left, keeping whichever pixel stands out more, so 1-LED lines and eyes survive.
+NARROW_DROP = sorted({round((i + 0.5) * GW / (GW - GW_REAL)) for i in range(GW - GW_REAL)}) \
+    if NARROW else []
+_REAL_COL = [_x - sum(1 for d in NARROW_DROP if d <= _x) for _x in range(GW)]   # canvas -> glass
+
+
 def real_x(x):
     """Canvas x -> column on the glass."""
+    if not NARROW:
+        return round(x)
+    xi = int(round(x))
+    if 0 <= xi < GW:
+        return _REAL_COL[xi]
     return round(x * GW_REAL / GW)
+
+
+def squeeze(surf):
+    """The GW-column canvas onto GW_REAL columns (see NARROW_DROP)."""
+    try:
+        import numpy as np
+    except ImportError:              # no numpy: plain nearest-neighbour squeeze
+        return pygame.transform.scale(surf, (GW_REAL, GH))
+    a = pygame.surfarray.array3d(surf).astype(np.int16)          # (GW, GH, 3)
+    d = np.array(NARROW_DROP)
+    k, left, right = d - 1, np.maximum(d - 2, 0), np.minimum(d + 1, GW - 1)
+    ref = (a[left] + a[right]) // 2
+    pick_d = np.abs(a[d] - ref).sum(-1) > np.abs(a[k] - ref).sum(-1)
+    a[k] = np.where(pick_d[..., None], a[d], a[k])
+    keep = np.setdiff1d(np.arange(GW), d)
+    return pygame.surfarray.make_surface(a[keep].astype(np.uint8))
 
 
 def cols(n):
@@ -547,7 +575,7 @@ class LED:
         the top layer on it. Starts the next frame's top layer fresh."""
         if not NARROW:
             return self.surf
-        out = pygame.transform.scale(self.surf, (GW_REAL, GH))
+        out = squeeze(self.surf)
         out.blit(self.top, (0, 0))
         self.top.fill((0, 0, 0, 0))
         return out
