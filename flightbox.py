@@ -210,6 +210,10 @@ def fy(y):
     """A y position from the original 160x106 layout, on this grid (same on 160x106)."""
     return round(y * GH / 106)
 
+
+if LOGO_BOX == (40, 25):          # the default grows with the screen (54x28 on the 7")
+    LOGO_BOX = (fx(40), fy(25))
+
 # LED colours
 OFF = (16, 18, 26)           # unlit LED glow
 WHITE = (235, 235, 240)
