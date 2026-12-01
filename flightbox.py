@@ -918,7 +918,7 @@ def draw_weather(led, x, y, align="left", t=0.0, color=None, scale=1):
     cur = weather.get() if WEATHER else None
     if not cur:
         return 0
-    text = f"{round(cur['temp'])}{'C' if USE_METRIC else 'F'}"
+    text = f"{round(cur['temp'])} {'C' if USE_METRIC else 'F'}"
     k = scale
     tw = led.text_width(text, k)
     w = (9 + 3) * k + tw                               # icon, gap, number + unit
