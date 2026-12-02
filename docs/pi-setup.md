@@ -3,7 +3,9 @@
 Step-by-step install on a **Raspberry Pi 5** or **Raspberry Pi 3 Model B+** with a
 **Waveshare 3.5inch RPi LCD (B) Rev2.0** (480×320 IPS, XPT2046 resistive touch, sits on
 the GPIO header). The app is the same on both; only the display setup differs, in steps
-5 and 6 (marked **Pi 3B+**). Notes for other screens are at the end.
+5 and 6 (marked **Pi 3B+**). A Pi 3B+ can instead use a **7" 800×480 DSI touchscreen**:
+see [7" DSI screen](#7-dsi-screen-pi-3b) after step 6. Notes for other screens are at
+the end.
 
 | | Pi 5 | Pi 3B+ |
 |---|---|---|
@@ -20,7 +22,8 @@ as the only app (kiosk mode).
 
 - Raspberry Pi 5 and the official 27W USB-C power supply (Active Cooler recommended for 24/7),
   **or** a Raspberry Pi 3B+ and a 5 V 2.5 A micro-USB supply
-- Waveshare 3.5inch RPi LCD (B), Rev2.0 printed on the back
+- Waveshare 3.5inch RPi LCD (B), Rev2.0 printed on the back, **or** (Pi 3B+) a 7" 800×480
+  DSI touchscreen that works like the official Raspberry Pi display (e.g. Hosyond 7")
 - microSD card, 16 GB or larger
 - A PC on the same network, for SSH (no monitor or keyboard needed)
 - Internet: flight data comes from the free adsb.fi feed, no antenna needed
@@ -193,6 +196,54 @@ sudo reboot
 FlightBox now starts by itself about 30 seconds after power-on (about a minute on a
 Pi 3B+).
 
+## 7" DSI screen (Pi 3B+)
+
+Tested on a Pi 3B+ with a Hosyond 7" 800×480 touchscreen on the DSI ribbon connector
+(the kind that works like the official Raspberry Pi display). Not tested on a Pi 5.
+
+The firmware drives it by itself: with `vc4-kms-v3d` **off** (as in step 5) it shows up
+as `/dev/fb0` at 800×480, and its touch panel as the `raspberrypi-ts` input (same ribbon,
+no extra wires, no calibration file). So instead of the SPI parts of steps 5 and 6:
+
+```bash
+# no SPI screen driver: comment out its overlay if you added it (keep vc4-kms-v3d off)
+sudo sed -i 's/^dtoverlay=waveshare35b-v2/#dtoverlay=waveshare35b-v2/' /boot/firmware/config.txt
+
+# X draws on the firmware framebuffer
+sudo tee /etc/X11/xorg.conf.d/99-spi-screen.conf >/dev/null <<'EOF'
+Section "Device"
+    Identifier "LCD"
+    Driver     "fbdev"
+    Option     "fbdev" "/dev/fb0"
+EndSection
+
+Section "Screen"
+    Identifier "LCD Screen"
+    Device     "LCD"
+EndSection
+EOF
+```
+
+Use step 6's `~/.xinitrc` and auto-login as they are, but in `~/.bash_profile` leave out
+the two lines that rewrite the fbN from `/dev/fb_spi` (just `startx`). The 3.5" touch
+calibration file (`99-calibration.conf`) only matches the ADS7846, so it can stay.
+
+Then tell FlightBox the screen size in `~/flightbox/flightbox.local.json`:
+
+```json
+"SCREEN_W": 800, "SCREEN_H": 480, "LED_PITCH": 4, "PIXEL_ASPECT": 1.076
+```
+
+`LED_PITCH` 4 gives a 200×120 LED grid; every page lays itself out from the grid size.
+`PIXEL_ASPECT` is there because these panels' pixels aren't square: 800×480 pixels on a
+154×86 mm glass makes each pixel ~7.6 % wider than tall, so without it everything looks
+a little fat. With it, pictures are drawn that much narrower across the full 200 columns
+while text keeps its normal font (how it works: README, "Screen sizes"). Leave it out on
+square-pixel screens.
+
+Reboot (`sudo reboot`). To go back to the 3.5" screen, undo the `config.txt` line, put
+back step 6's `99-spi-screen.conf` and `.bash_profile` lines, and remove the four settings.
+
 ## Turning it off
 
 Pulling the plug while the Pi is **starting up or saving settings** can corrupt files.
@@ -231,6 +282,8 @@ can write a NetworkManager keyfile to `/etc/NetworkManager/system-connections/`.
 | **Does touch reach the Pi at all?** | `grep ads7846 /proc/interrupts` and tap firmly. The count must go up. If it stays 0, the board isn't talking to the Pi. |
 | **Taps in the wrong place** | Try the matrix live: `DISPLAY=:0 xinput set-prop "ADS7846 Touchscreen" "libinput Calibration Matrix" 0 -1 1 1 0 0 0 0 1`. Swap only: `0 1 0 1 0 0 0 0 1`; mirrored the other way: `0 1 0 -1 0 1 0 0 1`. Put the one that works into `99-calibration.conf`. |
 | **Image upside down / sideways** | Add `,rotate=270` (or `90`) to the `dtoverlay=` line, then recalibrate touch. |
+| **7" screen: everything looks a bit wide** | Set `"PIXEL_ASPECT": 1.076` in `flightbox.local.json` (see [7" DSI screen](#7-dsi-screen-pi-3b)). |
+| **7" screen stays black, FlightBox is running** | Check `cat /sys/class/graphics/fb0/name` (`BCM2708 FB`) and `cat /sys/class/graphics/fb0/virtual_size` (`800,480`), and that `99-spi-screen.conf` points at `/dev/fb0` with `vc4-kms-v3d` off. |
 | **No flights shown** | Check `HOME_LAT`/`HOME_LON`, raise `RADIUS_NM`, and test `curl -sI https://opendata.adsb.fi`. At night there may simply be nothing flying. |
 | **App crashes** | Run it by hand to see the error: `DISPLAY=:0 python3 ~/flightbox/flightbox.py` |
 | **Stop the kiosk** | `pkill -f flightbox.py`. It starts again at the next boot (or `sudo systemctl restart getty@tty1`). |
