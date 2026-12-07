@@ -1,10 +1,22 @@
 # FlightBox
 
 A small LED-style display that shows which plane is flying overhead right now
-(callsign, airline, route, altitude, speed, distance, aircraft type). It runs on a
-Raspberry Pi 5 or 3B+ with a 3.5" 480×320 SPI touchscreen, a DIY take on the FlightWall Mini.
+(callsign, airline, route, altitude, speed, distance, aircraft type), a DIY take on
+the FlightWall Mini. It runs on a Raspberry Pi with a 7" 800×480 DSI touchscreen
+(a 200×120 LED grid). The smaller 3.5" 480×320 SPI touchscreen also works.
 
 - Hardware and install: [docs/pi-setup.md](docs/pi-setup.md)
+
+## Hardware shopping
+
+| Part | Link | Notes |
+|---|---|---|
+| 7" 800×480 DSI touchscreen | [Amazon](https://a.co/d/0igHlWeK) | Plugs into the Pi's DSI ribbon port; touch works with no driver. Setup: [7" DSI screen](docs/pi-setup.md#7-dsi-screen-pi-3b) |
+| Raspberry Pi | [Amazon](https://a.co/d/0i5NdI04) | The 7" setup is tested on a Pi 3B+. Use a 5 V 2.5 A micro-USB supply |
+| microSD card | any | 16 GB or larger |
+
+No antenna needed: flight data comes over the internet from the free adsb.fi feed.
+Wi-Fi is required, and the box also uses it to set its clock.
 
 **This README is written for developers and AI agents changing the code.** Read it
 fully before editing; the [Invariants](#invariants--do-not-break) section lists the
@@ -21,8 +33,10 @@ flightbox.local.example.json  template for per-device settings
 flightbox.local.json          (git-ignored) real settings on a device, e.g. location
 flightbox_personal.py         (optional, not in this repo) add-on, see "Add-ons" below
 tools/render_screens.py       headless render of every screen to PNG + timing (use after every change)
-tools/run_window.py           run in a 480x320 window on a PC with live data
-docs/pi-setup.md              Pi 5 / 3B+ + Waveshare (B) install, driver notes, troubleshooting
+tools/run_window.py           run in a window on a PC with live data (--screen 800x480x4 for the 7")
+airports.txt                  IATA code -> city, for routes from the Flightradar24 cross-check
+tools/make_airports.py        rebuilds airports.txt from OurAirports (public domain)
+docs/pi-setup.md              Pi install (7" DSI or 3.5" SPI screen), driver notes, troubleshooting
 ```
 
 Runtime dependencies: Python 3.11+, `pygame` (2.x), `requests`. On the Pi they come from
@@ -32,8 +46,9 @@ apt (`python3-pygame python3-requests`). Nothing else.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pygame requests
-.venv/bin/python tools/render_screens.py                 # renders every screen into ./shots/
-.venv/bin/python tools/run_window.py 37.7749 -122.4194   # live window at a location
+.venv/bin/python tools/render_screens.py --screen 800x480x4                 # 7" screens -> ./shots_200x120/
+.venv/bin/python tools/render_screens.py                                     # 3.5" screens -> ./shots/
+.venv/bin/python tools/run_window.py --screen 800x480x4 37.7749 -122.4194   # live 7" window at a location
 ```
 
 ### Airline logos
@@ -71,6 +86,17 @@ Everything is in `flightbox.py`, in this order:
      `ROUTE_MAX_DETOUR` (15 %) of the direct route, and more than `ROUTE_MIN_DETOUR_MI`,
      the route is dropped and only the airline is kept (the card shows `NO ROUTE`).
      `ROUTE_CHECK = False` turns this off.
+   - **Flightradar24 cross-check** (`FR24Routes`, `fr24_routes`; **off by default**, turn
+     on with `"FR24_ROUTES": true` in `flightbox.local.json`). When a route is missing or
+     was dropped, it asks the feed behind flightradar24.com's live map once for the whole
+     area, then uses FR24's route for every plane it covered (it wins over adsbdb's,
+     which can be wrong even when plausible). Cities come from `airports.txt`
+     (`airport_city()`). **Unofficial:** no key and not a supported API, so it may be
+     blocked or change any time, and it's against FR24's terms for automated use, so
+     it's your call to turn it on. Polite: at most one request per `FR24_MIN_SECONDS` (60 s), only
+     when something is missing; routes kept `FR24_KEEP_SECONDS` (3 h), misses
+     `FR24_MISS_SECONDS`; any failure is logged, keeps adsbdb's result and backs off
+     `FR24_BACKOFF_SECONDS` (15 min).
    - Keeps a per-hex trail (`Feed.trails`, `TRAIL_POINTS`) for the map.
    - Status string `"ok"` or `"Network error (...)"`, shown on the idle screen only when not ok.
 3. **Rendering: simulated LED matrix.** Everything draws onto `LED.surf`, a 160×106
@@ -168,8 +194,9 @@ can carry its add-on file and still merge core updates from this repo cleanly.
   fire twice.
 - **Scenes read the clock from `datetime.datetime.now()`, never from `t`.** In the
   rotation, `t` is time-since-page-start, not epoch.
-- **Everything must fit the 160×106 LED grid** and stay cheap. Current frames cost well
-  under 1 ms on a desktop CPU, and the Pi pushes 480×320 over SPI at ~30 fps. Cache
+- **Everything must fit the LED grid** (`GW×GH`: 200×120 on the 7", 160×106 on the
+  3.5"; test both) and stay cheap. Current frames cost well under 1 ms on a desktop
+  CPU; a Pi 3B+ uses about half of one core. Cache
   anything expensive (see `load_logo` and the `LED` glyph/text caches).
 - **No secrets or personal locations in the repo.** `HOME_LAT/LON` stay at the Heathrow
   placeholder in code. Real values go in `flightbox.local.json` (git-ignored).
@@ -195,7 +222,8 @@ can carry its add-on file and still merge core updates from this repo cleanly.
 
 The Pi runs it as a kiosk: console auto-login → `~/.bash_profile` → `startx` →
 `~/.xinitrc` → `exec python3 /home/pi/flightbox/flightbox.py`. X11 uses the `fbdev`
-driver on the SPI framebuffer (`/etc/X11/xorg.conf.d/99-spi-screen.conf`). Full details
+driver on the screen's framebuffer (`/etc/X11/xorg.conf.d/99-spi-screen.conf`: `fb0`
+for the 7" DSI screen, the SPI one for the 3.5"). Full details
 in [docs/pi-setup.md](docs/pi-setup.md).
 
 ```bash
@@ -213,8 +241,9 @@ ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo system
 
 ## Ideas / backlog
 
-- **Better routes:** a route source that knows today's schedule (FlightAware AeroAPI,
-  Flightradar24 API; both paid) as an optional key in `flightbox.local.json`.
+- **Better routes:** an official route source that knows today's schedule (FlightAware
+  AeroAPI, Flightradar24 API; both paid) as an optional key in `flightbox.local.json`,
+  instead of the unofficial FR24 cross-check.
 - **Flight tracker:** given a flight number (IATA→ICAO prefix, e.g. UA→UAL), find that
   callsign in the global feed and show a special live card.
 - Night mode (dim palette or screen off on a schedule), weather/sunset on the idle screen.
@@ -225,7 +254,9 @@ ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo system
 
 ## Credits
 
-- Flight data: [adsb.fi](https://adsb.fi) open data. Routes: [adsbdb](https://www.adsbdb.com).
+- Flight data: [adsb.fi](https://adsb.fi) open data. Routes: [adsbdb](https://www.adsbdb.com),
+  optionally cross-checked with [Flightradar24](https://www.flightradar24.com) (unofficial, off by default).
+- Airport cities: [OurAirports](https://ourairports.com/data/) (public domain).
 - Weather: [Open-Meteo](https://open-meteo.com) (free for non-commercial use, CC BY 4.0).
 - Airline logos: [sexym0nk3y/airline-logos](https://github.com/sexym0nk3y/airline-logos)
   (third-party; check its terms before any non-personal use).

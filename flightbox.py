@@ -69,6 +69,17 @@ LONG_PRESS_SECONDS = 5      # holding the screen this long calls add-ons' long_p
 API_URL = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/{r}"
 ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{cs}"
 ROUTE_CHECK = True          # hide adsbdb routes the plane can't be flying (see route_plausible)
+# Flightradar24 cross-check (see FR24Routes). UNOFFICIAL: the feed behind FR24's live map,
+# no key, not a supported API, may stop working any time. Off by default; turn it on in
+# flightbox.local.json with "FR24_ROUTES": true if you accept that.
+FR24_ROUTES = False
+FR24_FEED_URL = ("https://data-cloud.flightradar24.com/zones/fcgi/feed.js"
+                 "?bounds={n:.3f},{s:.3f},{w:.3f},{e:.3f}&faa=1&satellite=1&mlat=1&flarm=1"
+                 "&adsb=1&gnd=0&air=1&vehicles=0&estimated=1&maxage=14400&gliders=0&stats=0")
+FR24_MIN_SECONDS = 60        # never ask more often than this
+FR24_BACKOFF_SECONDS = 900   # after a failure (blocked, format changed, offline)
+FR24_KEEP_SECONDS = 3 * 3600  # remember a flight's route this long
+FR24_MISS_SECONDS = 600      # a flight FR24 has no route for: don't ask again for this long
 ROUTE_MAX_DETOUR = 0.15     # allowed detour via the plane's position, as a fraction of the route
 ROUTE_MIN_DETOUR_MI = 70    # ...but always allow this much (short hops, circling, approaches)
 # ================================================================
@@ -321,6 +332,84 @@ def route_plausible(route, lat, lon):
     return via - direct <= max(ROUTE_MIN_DETOUR_MI, ROUTE_MAX_DETOUR * direct)
 
 
+AIRPORTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "airports.txt")
+_airport_cities = None
+
+
+def airport_city(code):
+    """City for an IATA code, from airports.txt (tools/make_airports.py, OurAirports)."""
+    global _airport_cities
+    if _airport_cities is None:
+        _airport_cities = {}
+        try:
+            for line in open(AIRPORTS_FILE, encoding="utf-8"):
+                if "\t" in line and not line.startswith("#"):
+                    k, v = line.rstrip("\n").split("\t", 1)
+                    _airport_cities[k] = v
+        except OSError as e:
+            print(f"airports: {e}")
+    return _airport_cities.get(code, "")
+
+
+class FR24Routes:
+    """Cross-checks routes with Flightradar24's live-map feed. adsbdb keeps stale routes
+    for reused flight numbers, and route_plausible() drops the impossible ones. For those
+    (and flights adsbdb doesn't know) this asks FR24, and its answer then also replaces
+    adsbdb's for every other plane it covered. One request covers the whole area, made
+    only when a route is missing, at most once per FR24_MIN_SECONDS; any failure keeps
+    adsbdb's result and backs off. Runs in the Feed thread only, so no lock is needed."""
+
+    def __init__(self):
+        self.known = {}      # (hex, callsign) -> ((from, to) or None, time)
+        self.next_fetch = 0
+
+    def _fetch(self, now):
+        self.next_fetch = now + FR24_MIN_SECONDS
+        dlat = RADIUS_NM / 60
+        dlon = dlat / max(0.2, math.cos(math.radians(HOME_LAT)))
+        url = FR24_FEED_URL.format(n=HOME_LAT + dlat, s=HOME_LAT - dlat,
+                                   w=HOME_LON - dlon, e=HOME_LON + dlon)
+        try:
+            resp = session.get(url, timeout=8)
+            resp.raise_for_status()
+            data = resp.json()
+        except (requests.RequestException, ValueError) as e:
+            print(f"fr24: {e!r}, backing off")
+            self.next_fetch = now + FR24_BACKOFF_SECONDS
+            return False
+        for v in data.values():
+            # [hex, lat, lon, track, alt, gs, squawk, radar, type, reg, time,
+            #  from, to, flight, ground, vrate, callsign, glider, airline]
+            if isinstance(v, list) and len(v) > 16 and v[11] and v[12]:
+                key = (str(v[0]).lower(), str(v[16]).strip().upper())
+                self.known[key] = ((str(v[11]).upper(), str(v[12]).upper()), now)
+        self.known = {k: x for k, x in self.known.items() if now - x[1] < FR24_KEEP_SECONDS}
+        return True
+
+    def __call__(self, f, route):
+        """FR24's route wins whenever we already have it (adsbdb can be wrong even when
+        plausible), but FR24 is only asked when the route is missing."""
+        if not FR24_ROUTES:
+            return route
+        key = ((f.get("hex") or "").lstrip("~").lower(), (f.get("raw_callsign") or "").upper())
+        now = time.time()
+        hit = self.known.get(key)
+        if hit and hit[0] is None and now - hit[1] > FR24_MISS_SECONDS:
+            hit = None                                  # ask again
+        missing = not (route and route.get("from_code"))
+        if hit is None and missing and now >= self.next_fetch and self._fetch(now):
+            hit = self.known.setdefault(key, (None, now))   # not in FR24: a miss
+        if not hit or hit[0] is None:
+            return route
+        o, d = hit[0]
+        return {"airline": (route or {}).get("airline", ""),
+                "from_code": o, "from_city": airport_city(o),
+                "to_code": d, "to_city": airport_city(d)}
+
+
+fr24_routes = FR24Routes()
+
+
 def fetch_flights():
     url = API_URL.format(lat=HOME_LAT, lon=HOME_LON, r=RADIUS_NM)
     resp = session.get(url, timeout=10)
@@ -360,6 +449,7 @@ def fetch_flights():
         route = lookup_route(f["raw_callsign"])
         if route and ROUTE_CHECK and not route_plausible(route, f["lat"], f["lon"]):
             route = {"airline": route["airline"]}   # airline (from the callsign) is still right
+        route = fr24_routes(f, route)
         for hook in ROUTE_HOOKS:
             try:
                 route = hook(f, route)
