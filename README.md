@@ -262,4 +262,4 @@ ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo system
   (third-party; check its terms before any non-personal use).
 - Inspired by [FlightTracker](https://github.com/ColinWaddell/FlightTracker) and
   [skylight](https://github.com/cpaczek/skylight).
-- Orignally made for [Spencer](https://spencerburleigh.com/) as a birthday gift because he really likes airplanes :)
+- Originally made for [Spencer](https://spencerburleigh.com/) as a birthday gift because he really likes airplanes :)
