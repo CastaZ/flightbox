@@ -18,7 +18,7 @@ the FlightWall Mini. It runs on a Raspberry Pi with a 7" 800×480 DSI touchscree
 No antenna needed: flight data comes over the internet from the free adsb.fi feed.
 Wi-Fi is required, and the box also uses it to set its clock.
 
-**This README is written for developers and AI agents changing the code.** Read it
+**This README is written for developers changing the code.** Read it
 fully before editing; the [Invariants](#invariants--do-not-break) section lists the
 things that have bitten us before.
 
@@ -262,3 +262,4 @@ ssh pi@<pi-ip> 'cd ~/flightbox && git pull && pkill -f flightbox.py; sudo system
   (third-party; check its terms before any non-personal use).
 - Inspired by [FlightTracker](https://github.com/ColinWaddell/FlightTracker) and
   [skylight](https://github.com/cpaczek/skylight).
+- Orignally made for [Spencer](https://spencerburleigh.com/) as a birthday gift because he really likes airplanes :)
