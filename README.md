@@ -97,6 +97,13 @@ Everything is in `flightbox.py`, in this order:
      when something is missing; routes kept `FR24_KEEP_SECONDS` (3 h), misses
      `FR24_MISS_SECONDS`; any failure is logged, keeps adsbdb's result and backs off
      `FR24_BACKOFF_SECONDS` (15 min).
+   - **Regional airlines** (`REGIONAL_AIRLINES`, e.g. SkyWest `SKW`, Republic `RPA`)
+     broadcast their own callsign whichever brand they fly for. With the FR24
+     cross-check on, its feed's airline field gives the brand (e.g. `UAL` for a SkyWest
+     flight sold as United), stored as `route["brand"]`. `airline_code(f)` then picks
+     the logo and colour from the brand, and the name comes from `BRAND_NAMES` (e.g.
+     "United Express"). The callsign stays as broadcast. A regional with no known brand
+     also triggers the FR24 request. Without FR24, cards show the operator (SkyWest).
    - Keeps a per-hex trail (`Feed.trails`, `TRAIL_POINTS`) for the map.
    - Status string `"ok"` or `"Network error (...)"`, shown on the idle screen only when not ok.
 3. **Rendering: simulated LED matrix.** Everything draws onto `LED.surf`, a 160×106

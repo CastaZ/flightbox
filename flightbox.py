@@ -351,16 +351,34 @@ def airport_city(code):
     return _airport_cities.get(code, "")
 
 
+# Regional airlines fly under a big airline's brand, but broadcast their own callsign
+# (SkyWest is "SKW" whether it flies as United Express, Delta Connection, American Eagle
+# or Alaska). The FR24 cross-check reads the brand from its feed; cards then show the
+# brand's logo, colour and name (BRAND_NAMES, else adsbdb's name for the brand's code).
+REGIONAL_AIRLINES = ("SKW", "RPA", "ENY", "QXE", "ASH", "JIA", "PDT", "EDV", "GJS",
+                     "AWI", "CPZ", "JZA", "ASQ", "UCA", "SCX")
+BRAND_NAMES = {"UAL": "United Express", "DAL": "Delta Connection",
+               "AAL": "American Eagle", "ASA": "Alaska Airlines", "ACA": "Air Canada Express"}
+
+
+def airline_code(f):
+    """ICAO code of the airline whose logo and colour a card shows: the brand a regional
+    airline flies for when the FR24 cross-check knows it, else the callsign's prefix."""
+    return ((f.get("route") or {}).get("brand") or f.get("raw_callsign", "")[:3]).upper()
+
+
 class FR24Routes:
     """Cross-checks routes with Flightradar24's live-map feed. adsbdb keeps stale routes
     for reused flight numbers, and route_plausible() drops the impossible ones. For those
     (and flights adsbdb doesn't know) this asks FR24, and its answer then also replaces
-    adsbdb's for every other plane it covered. One request covers the whole area, made
-    only when a route is missing, at most once per FR24_MIN_SECONDS; any failure keeps
-    adsbdb's result and backs off. Runs in the Feed thread only, so no lock is needed."""
+    adsbdb's for every other plane it covered. It also tells which brand a regional
+    airline (REGIONAL_AIRLINES) is flying for. One request covers the whole area, made
+    only when a route or a regional's brand is missing, at most once per
+    FR24_MIN_SECONDS; any failure keeps adsbdb's result and backs off. Runs in the Feed
+    thread only, so no lock is needed."""
 
     def __init__(self):
-        self.known = {}      # (hex, callsign) -> ((from, to) or None, time)
+        self.known = {}      # (hex, callsign) -> ((from, to, brand) or None, time)
         self.next_fetch = 0
 
     def _fetch(self, now):
@@ -380,31 +398,45 @@ class FR24Routes:
         for v in data.values():
             # [hex, lat, lon, track, alt, gs, squawk, radar, type, reg, time,
             #  from, to, flight, ground, vrate, callsign, glider, airline]
-            if isinstance(v, list) and len(v) > 16 and v[11] and v[12]:
-                key = (str(v[0]).lower(), str(v[16]).strip().upper())
-                self.known[key] = ((str(v[11]).upper(), str(v[12]).upper()), now)
+            # "airline" is the brand: e.g. UAL for a SkyWest flight sold as United.
+            if not (isinstance(v, list) and len(v) > 18):
+                continue
+            cs = str(v[16]).strip().upper()
+            o, d = str(v[11] or "").upper(), str(v[12] or "").upper()
+            brand = str(v[18] or "").upper()
+            brand = brand if len(brand) == 3 and brand.isalpha() and brand != cs[:3] else ""
+            if (o and d) or brand:
+                self.known[(str(v[0]).lower(), cs)] = ((o, d, brand), now)
         self.known = {k: x for k, x in self.known.items() if now - x[1] < FR24_KEEP_SECONDS}
         return True
 
     def __call__(self, f, route):
         """FR24's route wins whenever we already have it (adsbdb can be wrong even when
-        plausible), but FR24 is only asked when the route is missing."""
+        plausible), but FR24 is only asked when the route (or a regional's brand) is missing."""
         if not FR24_ROUTES:
             return route
-        key = ((f.get("hex") or "").lstrip("~").lower(), (f.get("raw_callsign") or "").upper())
+        cs = (f.get("raw_callsign") or "").upper()
+        key = ((f.get("hex") or "").lstrip("~").lower(), cs)
         now = time.time()
         hit = self.known.get(key)
         if hit and hit[0] is None and now - hit[1] > FR24_MISS_SECONDS:
             hit = None                                  # ask again
-        missing = not (route and route.get("from_code"))
+        missing = not (route and route.get("from_code")) or cs[:3] in REGIONAL_AIRLINES
         if hit is None and missing and now >= self.next_fetch and self._fetch(now):
             hit = self.known.setdefault(key, (None, now))   # not in FR24: a miss
         if not hit or hit[0] is None:
             return route
-        o, d = hit[0]
-        return {"airline": (route or {}).get("airline", ""),
-                "from_code": o, "from_city": airport_city(o),
-                "to_code": d, "to_city": airport_city(d)}
+        o, d, brand = hit[0]
+        out = dict(route or {})
+        if o and d:
+            out.update(from_code=o, from_city=airport_city(o), to_code=d, to_city=airport_city(d))
+            out.pop("from_pos", None)
+            out.pop("to_pos", None)
+        if brand:
+            out["brand"] = brand
+            out["airline"] = BRAND_NAMES.get(brand) or out.get("airline", "")
+        out.setdefault("airline", "")
+        return out
 
 
 fr24_routes = FR24Routes()
@@ -1108,7 +1140,7 @@ def _prepare_logo(img):
 
 # -------------------------- screens ---------------------------
 def airline_color(f):
-    code = f.get("raw_callsign", "")[:3]
+    code = airline_code(f)
     if code in AIRLINE_COLORS:
         return AIRLINE_COLORS[code]
     _, logo_color = load_logo(code)
@@ -1132,7 +1164,7 @@ def draw_flight(led, f, i, n, t):
     kind = aircraft_kind(f)
 
     # Header: airline logo (if we have one), callsign, airline name
-    logo, _ = load_logo(f.get("raw_callsign", "")[:3])
+    logo, _ = load_logo(airline_code(f))
     tx = 2
     if logo is not None:
         bw, bh = LOGO_BOX
