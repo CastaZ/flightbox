@@ -37,8 +37,12 @@ as the only app (kiosk mode).
    **Raspberry Pi OS Lite (64-bit)**. Don't use Legacy or Bullseye. The desktop image
    also works, but its boot splash and extra services aren't needed: if you use it,
    remove `quiet splash plymouth.ignore-serial-consoles` from `/boot/firmware/cmdline.txt`.
-3. **Edit settings:** username **`pi`** (the steps assume it) and a password, your Wi-Fi
-   network and country, time zone, and on the **Services** tab enable SSH.
+3. **Edit settings:** username **`pi`** (the steps assume it) and a long, unique password
+   (keep it in a password manager), your Wi-Fi network and country, time zone, and on
+   the **Services** tab enable SSH. Best: pick **Allow public-key authentication only**
+   and paste your SSH public key (`cat ~/.ssh/id_ed25519.pub`; no key yet? run
+   `ssh-keygen -t ed25519` first, or make one in your password manager). Then the Pi
+   never accepts passwords over the network at all.
 4. Write the card, put it in the Pi (screen **not** attached yet) and power on.
    The first boot takes a few minutes and reboots once.
 
@@ -57,11 +61,18 @@ for i in $(seq 1 254); do ping -c1 -W1 192.168.0.$i >/dev/null & done; wait
 ip neigh | grep -iE 'd8:3a:dd|2c:cf:67|88:a2:9e'
 ```
 
-Optional, but makes remote work (and AI agents) much easier: copy your SSH key, and let
-`pi` use sudo without a password, as older Raspberry Pi OS images did by default:
+If you didn't add a key in the Imager, copy it over now (it asks for the password once):
 
 ```bash
 ssh-copy-id pi@<pi-ip>
+```
+
+Optional, but makes remote work (and AI agents) much easier: let `pi` use sudo without a
+password, as older Raspberry Pi OS images did by default. Only do this once password
+logins are off (see [Lock it down](#lock-it-down-recommended)): with both, anyone who
+guesses the password owns the box.
+
+```bash
 ssh -t pi@<pi-ip> 'echo "pi ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/010_pi-nopasswd && sudo chmod 440 /etc/sudoers.d/010_pi-nopasswd'
 ```
 
@@ -243,6 +254,74 @@ square-pixel screens.
 
 Reboot (`sudo reboot`). To go back to the 3.5" screen, undo the `config.txt` line, put
 back step 6's `99-spi-screen.conf` and `.bash_profile` lines, and remove the four settings.
+
+## Lock it down (recommended)
+
+A Pi left with its default setup accepts password logins on SSH from anywhere it can be
+reached. Your router usually blocks the internet on IPv4, but with IPv6 every device
+gets its own public address, and then only the router's IPv6 firewall stands between
+the Pi and the internet. These steps make the Pi safe on its own. Do them after
+the key login works.
+
+**1. Keys only, no root login.** Keep this SSH session open, and test from a *second*
+terminal before closing it, so a mistake can't lock you out:
+
+```bash
+printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' \
+  'PermitRootLogin no' 'AuthenticationMethods publickey' \
+  | sudo tee /etc/ssh/sshd_config.d/00-lockdown.conf
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+From another terminal: `ssh pi@<pi-ip> true` should work, and
+`ssh -o PubkeyAuthentication=no pi@<pi-ip>` should say `Permission denied (publickey)`.
+(The `00-` file wins over Raspberry Pi OS's own `50-cloud-init.conf`, which turns
+passwords on.)
+
+**2. A firewall: SSH only from your home network.** Change `192.168.0.0/24` to your
+network (the first three numbers of the Pi's IP, then `.0/24`). FlightBox only makes
+outgoing connections, so it needs nothing else open:
+
+```bash
+sudo apt-get install -y nftables
+sudo tee /etc/nftables.conf >/dev/null <<'EOF'
+#!/usr/sbin/nft -f
+flush ruleset
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+    ip protocol icmp accept
+    ip6 nexthdr icmpv6 accept
+    udp dport 546 ip6 saddr fe80::/10 accept                       # DHCPv6
+    udp dport 5353 accept                                          # mDNS (<hostname>.local)
+    tcp dport 22 ip saddr 192.168.0.0/24 accept                    # SSH from home (IPv4)
+    tcp dport 22 ip6 saddr { fe80::/10, fc00::/7 } accept          # SSH from home (IPv6)
+    tcp dport 22 reject with tcp reset
+  }
+  chain forward { type filter hook forward priority 0; policy drop; }
+  chain output  { type filter hook output priority 0; policy accept; }
+}
+EOF
+sudo nft -c -f /etc/nftables.conf && sudo systemctl enable --now nftables
+```
+
+To try it with a safety net first, run `sudo systemd-run --on-active=120 nft flush
+ruleset` just before the last line: the rules are wiped after 2 minutes unless you stop
+that timer (`sudo systemctl stop 'run-*.timer'`) once SSH still works. On Tailscale, also
+add `iifname "tailscale0" accept` to reach it from your tailnet.
+
+**3. Switch off what FlightBox doesn't use.** `rpcbind` (for network file shares) listens
+on every address by default:
+
+```bash
+sudo systemctl disable --now rpcbind.socket rpcbind.service
+```
+
+Check with `sudo ss -tulnp`: only `sshd` on port 22 and `avahi-daemon` (mDNS) should be
+listening.
 
 ## Turning it off
 
