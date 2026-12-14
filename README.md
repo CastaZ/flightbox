@@ -36,6 +36,8 @@ tools/render_screens.py       headless render of every screen to PNG + timing (u
 tools/run_window.py           run in a window on a PC with live data (--screen 800x480x4 for the 7")
 airports.txt                  IATA code -> city, for routes from the Flightradar24 cross-check
 tools/make_airports.py        rebuilds airports.txt from OurAirports (public domain)
+tools/traffic_survey.py       count local airlines / aircraft types from adsb.lol's daily archive
+tools/missing_logos.py        rank the airlines seen without a logo (from the box's missing_logos.json + survey)
 docs/pi-setup.md              Pi install (7" DSI or 3.5" SPI screen), driver notes, troubleshooting
 ```
 
@@ -105,6 +107,9 @@ Everything is in `flightbox.py`, in this order:
      "United Express"). The callsign stays as broadcast. A regional with no known brand
      also triggers the FR24 request. Without FR24, cards show the operator (SkyWest).
    - Keeps a per-hex trail (`Feed.trails`, `TRAIL_POINTS`) for the map.
+   - `missing_logos.note()` counts each airline flight (once per day) whose card has no
+     logo file into `MISSING_LOGO_LOG` (`missing_logos.json`, git-ignored, saved at most
+     every `MISSING_LOGO_SAVE_SECONDS`). `tools/missing_logos.py` ranks it.
    - Status string `"ok"` or `"Network error (...)"`, shown on the idle screen only when not ok.
 3. **Rendering: simulated LED matrix.** Everything draws onto `LED.surf`, a 160×106
    surface (`GW×GH` = screen / `LED_PITCH` 3). `main` scales it ×3 and overlays the dot
@@ -126,8 +131,18 @@ Everything is in `flightbox.py`, in this order:
    - Flight card (`draw_flight`): airline logo top-left (`load_logo`: trims padding,
      fits `LOGO_BOX`, lifts dark ink so it shows on black, derives a fallback colour,
      cached), callsign in airline colour (`AIRLINE_COLORS` by ICAO prefix), FROM ─✈─ TO
-     with an aircraft sprite from `aircraft_kind()` (heavy/jet/turboprop/small/heli via
-     ADS-B category + type code), stats row, page dots.
+     with an aircraft sprite from `aircraft_kind()`, stats row, page dots. A wide logo
+     (a word mark) may grow past `LOGO_BOX`'s width into the room left of the callsign,
+     up to half the screen (`load_logo(code, box)` caches per box). A regional
+     airline flying for a bigger one (`flight_brand()`: `OPERATOR_BRANDS`, or
+     `route["brand"]` from a route hook) shows that airline's logo and colour, its
+     `BRAND_NAMES` line (DELTA CONNECTION) and the operator (SKYWEST) beneath.
+   - Aircraft icons: `aircraft_kind()` looks the ICAO type code up in `KIND_PREFIXES`
+     (longest matching prefix wins, so `C172` isn't caught by the C-17's `C17`), then
+     falls back to the ADS-B category (`CATEGORY_KIND`), then `jet`. Sprites: heavy,
+     jumbo (747), superjumbo (A380), jet, regional, rearjet (CRJ/ERJ), bizjet,
+     turboprop, twin, small (high wing), lowwing, heli, blimp. `tools/traffic_survey.py`
+     shows which types are commonest locally.
    - Radar map (`draw_map`): north-up, 3 rings (outer = `RADIUS_NM`, whose distance is the
      bottom-left label, not the ring spacing), sweep, numbered
      dots with heading and fading trail. Positions are dead-reckoned between polls
@@ -177,11 +192,18 @@ override anything defined above it. Hooks:
   - `long_press()`: called when the screen has been held for `LONG_PRESS_SECONDS`;
     returns `None` or a pop-up tuple like `take_popup()`. A tap still dismisses it, so
     a pop-up that does something drastic can offer "tap to cancel".
+  - `asleep()`: return `True` to turn the screen off (called every frame, keep it
+    cheap). The core then shows one black frame, switches the backlight off
+    (`set_backlight`: `BACKLIGHT_DIR`'s `bl_power`, if writable, see docs/pi-setup.md)
+    and idles at 4 fps. A tap wakes it for `SLEEP_WAKE_SECONDS`; pop-ups play unseen
+    unless `SLEEP_POPUPS_WAKE` (sticky ones always keep it awake).
 - **`ROUTE_HOOKS`:** append functions `hook(flight, route) -> route`. They run in the
   `Feed` thread after the adsbdb lookup and `route_plausible()` check (so they may do
   network I/O, but should cache and stay polite). `route` is a dict like
   `lookup_route()`'s, an airline-only dict when the check rejected the route, or `None`.
   Return it unchanged when you have nothing better. Exceptions are logged and ignored.
+  A hook may add `"brand"`: the ICAO code of the airline selling the flight (UAL for
+  a SkyWest-flown United Express), used by the card's header.
 - **`COLOR_GLYPHS` / `TEXT_HOOKS`:** register a character (use private-use code points)
   in `COLOR_GLYPHS` as `{scale: Surface}` (7×`scale` px tall) and `LED.text()` draws it
   in its own colours, two text cells wide. `clean()` runs each `TEXT_HOOKS` function

@@ -57,12 +57,19 @@ WEATHER_MAX_AGE = 3 * 3600  # hide the weather if it couldn't be refreshed for t
 CLOCK_24H = False
 LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logos")
 LOGO_BOX = (40, 25)         # max logo size, in LEDs
+MISSING_LOGO_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "missing_logos.json")
+                            # flights seen per airline with no logo file ("" = don't log)
+MISSING_LOGO_SAVE_SECONDS = 600
 MAP_PAGE = True             # add a radar-map page after the flight cards
 TRAIL_POINTS = 8            # how many past positions to draw behind each plane
 IDLE_SCENE_SECONDS = 30     # with no planes nearby, switch idle animation this often
 IDLE_IN_ROTATION = True     # also show an idle animation between the flight pages
 IDLE_PAGE_SECONDS = 12      # how long that idle page stays up (next scene each time)
 LONG_PRESS_SECONDS = 5      # holding the screen this long calls add-ons' long_press()
+SLEEP_WAKE_SECONDS = 60     # while an add-on puts the screen to sleep, a tap wakes it this long
+SLEEP_POPUPS_WAKE = False   # True: pop-ups light a sleeping screen up
+BACKLIGHT_DIR = "auto"      # /sys/class/backlight/<name> to switch off when asleep ("" = never;
+                            # "auto" = the first one). Without one, sleep is a black screen.
 
 # Use the public feed, or point at your own receiver later, e.g.
 # "http://localhost:8080/data/aircraft.json" (dump1090 / readsb / tar1090)
@@ -358,13 +365,15 @@ def airport_city(code):
 REGIONAL_AIRLINES = ("SKW", "RPA", "ENY", "QXE", "ASH", "JIA", "PDT", "EDV", "GJS",
                      "AWI", "CPZ", "JZA", "ASQ", "UCA", "SCX")
 BRAND_NAMES = {"UAL": "United Express", "DAL": "Delta Connection",
-               "AAL": "American Eagle", "ASA": "Alaska Airlines", "ACA": "Air Canada Express"}
+               "AAL": "American Eagle", "ASA": "Alaska Airlines", "ACA": "Air Canada Express",
+               "AMX": "Aeromexico Connect"}
 
 
 def airline_code(f):
     """ICAO code of the airline whose logo and colour a card shows: the brand a regional
-    airline flies for when the FR24 cross-check knows it, else the callsign's prefix."""
-    return ((f.get("route") or {}).get("brand") or f.get("raw_callsign", "")[:3]).upper()
+    airline flies for (flight_brand), else the callsign's prefix."""
+    brand, op = flight_brand(f)
+    return (brand or op).upper()
 
 
 class FR24Routes:
@@ -434,6 +443,7 @@ class FR24Routes:
             out.pop("to_pos", None)
         if brand:
             out["brand"] = brand
+            out.setdefault("operator", out.get("airline", ""))     # e.g. SkyWest, shown beneath
             out["airline"] = BRAND_NAMES.get(brand) or out.get("airline", "")
         out.setdefault("airline", "")
         return out
@@ -518,7 +528,58 @@ class Feed:
             except Exception as e:  # keep running whatever happens
                 with self.lock:
                     self.status = f"Network error ({type(e).__name__})"
+            else:
+                try:
+                    missing_logos.note(flights)
+                except Exception as e:   # a full disk etc. must not stop the feed
+                    print(f"missing logos: {e!r}")
             time.sleep(POLL_SECONDS)
+
+
+class MissingLogos:
+    """Counts the flights of airlines that have no logo file, in MISSING_LOGO_LOG, so the
+    gaps that show up most can be filled first (tools/missing_logos.py ranks them). Called
+    from the Feed thread, so the file I/O never touches the render loop."""
+
+    def __init__(self):
+        self.data, self.seen, self.has = None, set(), {}
+        self.next_save, self.dirty = 0, False
+
+    def note(self, flights):
+        if not MISSING_LOGO_LOG:
+            return
+        if self.data is None:
+            try:
+                self.data = json.load(open(MISSING_LOGO_LOG))
+            except (OSError, ValueError):
+                self.data = {}
+        today = datetime.date.today().isoformat()
+        for f in flights:
+            cs = f.get("raw_callsign", "")
+            brand, op = flight_brand(f)
+            code = brand or op
+            if not (_is_airline_code(code) and cs[3:4].isdigit()):
+                continue                     # private flights (N-numbers) have no airline
+            if code not in self.has:
+                self.has[code] = os.path.isfile(os.path.join(LOGO_DIR, f"{code}.png"))
+            key = (code, cs, f.get("hex"), today)   # count each flight once a day
+            if self.has[code] or key in self.seen:
+                continue
+            self.seen.add(key)
+            e = self.data.setdefault(code, {"flights": 0, "first_seen": today})
+            e.update(flights=e["flights"] + 1, last_seen=today, example=cs, type=f.get("type_code", ""))
+            e["name"] = (f.get("route") or {}).get("airline") or e.get("name", "")
+            self.dirty = True
+        if self.dirty and time.time() >= self.next_save:
+            tmp = MISSING_LOGO_LOG + ".tmp"
+            with open(tmp, "w") as fh:
+                json.dump(self.data, fh, indent=1, sort_keys=True)
+            os.replace(tmp, MISSING_LOGO_LOG)
+            self.next_save, self.dirty = time.time() + MISSING_LOGO_SAVE_SECONDS, False
+            self.seen = {k for k in self.seen if k[3] == today}
+
+
+missing_logos = MissingLogos()
 
 
 
@@ -527,15 +588,36 @@ HELI_TYPES = {
     "R22", "R44", "R66", "B06", "B407", "B412", "B429", "B505", "EC20", "EC30", "EC35",
     "EC45", "EC55", "EC75", "AS50", "AS55", "AS65", "AS32", "A109", "A119", "A139",
     "A169", "H160", "S76", "S92", "H60", "UH60", "MD52", "MD60", "BK17", "EH10",
+    "B47G", "EN28", "EN48",
 }
-HEAVY_PREFIXES = ("A30", "A310", "A33", "A34", "A35", "A38", "B74", "B76", "B77", "B78",
-                  "MD11", "DC10", "IL96", "C17", "C5M")
-TURBOPROP_TYPES = {
-    "AT43", "AT45", "AT46", "AT72", "AT75", "AT76", "DH8A", "DH8B", "DH8C", "DH8D", "DHC6",
-    "SF34", "JS31", "JS32", "JS41", "E120", "B190", "PC12", "C208", "BE20", "BE30", "BE35",
-    "SW4", "D328", "F50", "C130", "AN26", "L410", "P180", "PC24",
+# ICAO type code (or its start) -> sprite. The longest matching entry wins, so a
+# whole code can override its family (e.g. "A310" is a widebody, "A31" isn't).
+KIND_PREFIXES = {
+    "heavy": "A30 A310 A33 A34 A35 B76 B77 B78 MD11 DC10 IL96 C17 C5M KC10 KC46",
+    "jumbo": "B74",
+    "superjumbo": "A38",
+    "jet": "A31 A32 A19N A20N A21N B72 B73 B37M B38M B39M B3XM B75 C135 K35R E3TF P8",
+    "regional": "E17 E19 E29 E75 J328 BCS1 BCS3 B461 B462 B463 RJ70 RJ85 RJ1H",
+    "rearjet": "CRJ MD8 MD9 B712 DC9 E135 E145 F70 F100",
+    "bizjet": ("E35L C25 C50 C51 C52 C55 C56 C65 C68 C70 C75 GLF GLEX GL5T GL7T GA5C GA6C GA7C "
+               "GA8C CL30 CL35 CL60 LJ E50P E55P E545 E550 FA F2TH F900 H25 HDJT PC24 SF50 "
+               "PRM1 BE40 G150 G280 ASTR GALX EA50 C680 C700"),
+    "turboprop": ("AT4 AT7 DH8 DHC6 DHC7 SF34 JS31 JS32 JS41 E120 B190 SW4 D328 F50 C130 "
+                  "C30J AN26 L410 CN35 C295 A400 C27J SB20"),
+    "twin": ("B350 BE20 BE30 BE9L BE9T BE10 BE55 BE58 BE60 BE76 BE95 PA23 PA27 PA30 PA31 PA34 "
+             "PA44 PA60 C310 C320 C335 C340 C402 C404 C414 C421 C425 C441 DA42 DA62 P68 P180 "
+             "AC50 AC90 AC95 MU2 AEST"),
+    "small": ("C150 C152 C162 C170 C172 C175 C177 C180 C182 C185 C188 C195 C205 C206 C207 "
+              "C210 T206 T210 P210 C72R C82R C82S C82T C77R C337 C208 HUSK CH7 BL8 J3 PA12 PA18 "
+              "PA20 PA22 S108 M7 KODI GA8 DHC2 DHC3 BE17 SAVG AR11 CC11 GLST TAYD TAIL S1 GLID"),
+    "lowwing": ("SR2 S22T PA2 PA32 PA38 PA46 P28 P32 P46 BE23 BE24 BE33 BE35 BE36 BT36 M20 DA40 "
+                "DV20 DA20 RV TBM PC12 M600 COL3 COL4 LANC EVOT AA1 AA5 AC11 TB2 TAMP TOBA G115 "
+                "PA24 PA25 TRIN EPIC SLG4 CRUZ BL17 SONX PTS EAGL E300 EDGE ERCO"),
+    "blimp": "SHIP",                              # airships: LTA's Pathfinder at Moffett, Goodyear
+    "heli": "GYRO",                               # autogyros
 }
-SMALL_PREFIXES = ("C1", "C2", "C3", "PA", "SR2", "DA4", "DA2", "BE3", "M20", "P28", "GLID")
+KIND_BY_PREFIX = {p: k for k, ps in KIND_PREFIXES.items() for p in ps.split()}
+CATEGORY_KIND = {"A1": "small", "A2": "bizjet", "A5": "heavy", "B1": "small", "B4": "small", "B6": "small"}
 
 
 def aircraft_kind(f):
@@ -543,13 +625,10 @@ def aircraft_kind(f):
     desc = (f.get("type") or "").upper()
     if cat == "A7" or t in HELI_TYPES or "HELICOPTER" in desc or "COPTER" in desc:
         return "heli"
-    if cat == "A5" or t.startswith(HEAVY_PREFIXES):
-        return "heavy"
-    if t in TURBOPROP_TYPES:
-        return "turboprop"
-    if cat in ("A1", "B1", "B4") or t.startswith(SMALL_PREFIXES):
-        return "small"
-    return "jet"
+    for n in range(len(t), 0, -1):
+        if t[:n] in KIND_BY_PREFIX:
+            return KIND_BY_PREFIX[t[:n]]
+    return CATEGORY_KIND.get(cat, "jet")
 
 
 # ---------------- pixel-art sprites (20 x 12 LEDs) ----------------
@@ -566,7 +645,7 @@ SPRITES = {
         "......GGGGG",
         ".......GGG",
     ]],
-    "heavy": [[
+    "heavy": [[                                   # twin widebodies: one engine shows in side view
         "AA",
         "AAA",
         "AAAA",
@@ -574,55 +653,168 @@ SPRITES = {
         "WWWWWWWWWWWWWWWWWWW",
         "WWWYWYWYWYWYWYWYWYYW",
         "WWWWWWWWWWWWWWWWWWWW",
-        ".AAAAAAAAAAAAAAAAAAA",
-        "..WWWWWWWWWWWWWWWWW",
-        "....GGGG..GGGG",
-        "....GGGG..GGGG",
+        ".AAAAAAAAAAAAAAAAAA",
+        ".....GGGGGGGGGGG",
+        ".........WWWWWG",
+        ".........WWWWWG",
     ]],
-    "turboprop": [
+    "jumbo": [[                                   # 747: the hump
+        "AA",
+        "AAA..........WWWW",
+        "AAAA......WWWYWYYW",
+        "AAAAWWWWWWWWWWWWWWW",
+        "WWWYWYWYWYWYWYWYWWYW",
+        "WWWWWWWWWWWWWWWWWWWW",
+        ".AAAAAAAAAAAAAAAAAAA",
+        "....GGGGGGGGGGGGG",
+        "....WWWG...WWWWWG",
+        "....WWWG...WWWWWG",
+    ]],
+    "superjumbo": [[                              # A380: two full decks
+        "AA",
+        "AAA..WWWWWWWWWWWW",
+        "AAAAWWYWYWYWYWYWYWW",
+        "AAAAWWWWWWWWWWWWWWWW",
+        "WWWYWYWYWYWYWYWYWYYW",
+        "WWWWWWWWWWWWWWWWWWWW",
+        ".AAAAAAAAAAAAAAAAAAA",
+        "....GGGGGGGGGGGGG",
+        "....WWWG...WWWWWG",
+        "....WWWG...WWWWWG",
+    ]],
+    "regional": [[                                # E-jets, A220: short, engines under the wing
+        "..A",
+        "..AA",
+        "..AAWWWWWWWWWWW",
+        "..AWWYWYWYWYWYWWYW",
+        "..WWWWWWWWWWWWWWWWW",
+        "...AAAAAAAAAAAAAAA",
+        "........GGGG",
+        ".........GG",
+    ]],
+    "rearjet": [[                                 # CRJ, MD-80, 717: T-tail, engines at the back
+        "AAAA",
+        ".AA",
+        ".AGGGG",
+        ".GGGGWWWWWWWWWWW",
+        ".AWWYWYWYWYWYWYWWYW",
+        ".WWWWWWWWWWWWWWWWWWW",
+        "..AAAAAAAAAAAAAAAAA",
+        "..........GG",
+    ]],
+    "bizjet": [[                                  # Citation, Gulfstream, Challenger
+        "",
+        "..AAAA",
+        "...AA",
+        "...AGGGWWWWWWW",
+        "....GGGWYWYWYWWWYW",
+        "....WWWWWWWWWWWWWWW",
+        "......AAAAAAAAAAAA",
+        "...........GG",
+    ]],
+    "turboprop": [                                # Q400, ATR: high wing, T-tail, prop on the wing
         [
-            "A",
-            "AA....GGGGGGGGG",
-            "AA.......GGGG.G",
-            "AWWWWWWWWWWWWWW.G",
-            "WWYWYWYWYWYWYWWYYW",
-            "WWWWWWWWWWWWWWWWWWW",
-            ".AAAAAAAAAAAAAAAAA",
-            "........G....G",
+            "AAAAA",
+            "..AA..............G",
+            "..AA....GGGGGGGGG.G",
+            "..AWWWWWWWWWWGGGGRG",
+            ".WWYWYWYWYWYWYWWWYYW",
+            ".WWWWWWWWWWWWWWWWWWW",
+            "..AAAAAAAAAAAAAAAAA",
+            "...........G....G",
         ],
         [
-            "A",
-            "AA....GGGGGGGGG.G",
-            "AA.......GGGG",
-            "AWWWWWWWWWWWWWW",
-            "WWYWYWYWYWYWYWWYYW",
-            "WWWWWWWWWWWWWWWWWWW",
-            ".AAAAAAAAAAAAAAAAA",
-            "........G....G",
+            "AAAAA",
+            "..AA",
+            "..AA....GGGGGGGGG.G",
+            "..AWWWWWWWWWWGGGGRG",
+            ".WWYWYWYWYWYWYWWWYGW",
+            ".WWWWWWWWWWWWWWWWWWW",
+            "..AAAAAAAAAAAAAAAAA",
+            "...........G....G",
         ],
     ],
-    "small": [
+    "small": [                                    # Cessna: wing on top of the cabin, with a strut
         [
             "",
-            ".....GGGGGGGGGGG",
+            "....GGGGGGGGGGGG",
+            "A.......G.WYYYW",
+            "AA.......GWYYYWW...G",
+            "AWWWWWWWWWWWWWWWWWRG",
+            ".WWAAAAAAAAAAAAAAWWG",
+            "........G.....G....G",
+            ".......GGG...GGG",
+        ],
+        [
+            "",
+            "....GGGGGGGGGGGG",
+            "A.......G.WYYYW....G",
+            "AA.......GWYYYWW...G",
+            "AWWWWWWWWWWWWWWWWWRG",
+            ".WWAAAAAAAAAAAAAAWW",
+            "........G.....G",
+            ".......GGG...GGG",
+        ],
+    ],
+    "lowwing": [                                  # Cirrus, Piper, Bonanza, PC-12
+        [
+            "",
+            "",
             "A.........WYYW",
             "AA.......WWYYYW....G",
-            "AWWWWWWWWWWWWWWWW..G",
-            ".WWAAAAAAAAAAAAAWWW",
+            "AWWWWWWWWWWWWWWWWW.G",
+            ".WWAAAAAAAAAAAAAWWWG",
+            "......GGGGGGGGGGG..G",
             ".........G....G",
             "........GGG..GGG",
         ],
         [
             "",
-            ".....GGGGGGGGGGG",
+            "",
             "A.........WYYW.....G",
-            "AA.......WWYYYW",
-            "AWWWWWWWWWWWWWWWW",
-            ".WWAAAAAAAAAAAAAWWWG",
-            ".........G....G",
-            "........GGG..GGG",
+            "AA.......WWYYYW....G",
+            "AWWWWWWWWWWWWWWWWW",
+            ".WWAAAAAAAAAAAAAWWW",
+            "......GGGGGGGGGGG",
+            ".........G....G....G",
+            "........GGG..GGG...G",
         ],
     ],
+    "twin": [                                     # Baron, Seneca, King Air: an engine on each
+        [                                         # wing, the far one peeking out above the body
+            "",
+            "",
+            "A.........GGGGGG.G",
+            "AA.......WWYYYWGRG",
+            "AWWWWWWWWWWWWWWWWW",
+            ".WWAAAAAAAAAAAAAAWW",
+            "....GGGGGGWWWWWWWR.G",
+            "..........WWWWWWW..G",
+            ".............G...G",
+        ],
+        [
+            "",
+            "",
+            "A.........GGGGGG..G",
+            "AA.......WWYYYWGR.G",
+            "AWWWWWWWWWWWWWWWWW",
+            ".WWAAAAAAAAAAAAAAWW",
+            "....GGGGGGWWWWWWWRG",
+            "..........WWWWWWW.G",
+            ".............G...G",
+        ],
+    ],
+    "blimp": [[
+        "....WWWWWWWWWW",
+        "..WWWWWWWWWWWWWW",
+        ".AWWWWWWWWWWWWWWWW",
+        "AAWWWWWWWWWWWWWWWWW",
+        "AAWWWWWWWWWWWWWWWWW",
+        ".AWWWWWWWWWWWWWWWW",
+        "..WWWWWWWWWWWWWW",
+        "....WWWWWWWWWW",
+        ".......GYYYYG",
+    ]],
     "heli": [
         [
             "GGGGGGGGGGGGGGGGGGG",
@@ -1062,23 +1254,24 @@ def _is_airline_code(code):
     return len(code) == 3 and code.isalpha()
 
 
-def load_logo(code):
+def load_logo(code, box=None):
     """Return (LED-sized logo surface, main colour) for an ICAO airline code,
-    or (None, None) if there is no logo file. Results are cached."""
-    if code in _logo_cache:
-        return _logo_cache[code]
+    or (None, None) if there is no logo file. Fits `box` (default LOGO_BOX). Cached."""
+    box = box or LOGO_BOX
+    if (code, box) in _logo_cache:
+        return _logo_cache[code, box]
     result = (None, None)
     path = os.path.join(LOGO_DIR, f"{code}.png")
     if _is_airline_code(code) and os.path.isfile(path):
         try:
-            result = _prepare_logo(pygame.image.load(path))
+            result = _prepare_logo(pygame.image.load(path), box)
         except (pygame.error, ValueError):
             pass
-    _logo_cache[code] = result
+    _logo_cache[code, box] = result
     return result
 
 
-def _prepare_logo(img):
+def _prepare_logo(img, logo_box=None):
     if pygame.display.get_surface():
         img = img.convert_alpha()
     elif img.get_bitsize() != 32:
@@ -1093,7 +1286,7 @@ def _prepare_logo(img):
 
     # images without transparency: treat the corner (background) colour as transparent
     corner = img.get_at((0, 0))
-    if corner.a == 255:
+    if corner.a >= 250:                  # (smoothscale can leave an opaque image at 253)
         for y in range(h):
             for x in range(w):
                 c = img.get_at((x, y))
@@ -1105,7 +1298,7 @@ def _prepare_logo(img):
     if box.w == 0 or box.h == 0:
         return (None, None)
     img = img.subsurface(box).copy()
-    bw, bh = LOGO_BOX
+    bw, bh = logo_box or LOGO_BOX
     k = min(bw / box.w, bh / box.h)
     lw, lh = max(1, round(box.w * k)), max(1, round(box.h * k))
     img = pygame.transform.smoothscale(img, (lw, lh))
@@ -1139,6 +1332,31 @@ def _prepare_logo(img):
 
 
 # -------------------------- screens ---------------------------
+# Regional airlines fly under a bigger airline's name. The card then shows that
+# airline's logo and colour, e.g. DELTA CONNECTION with SKYWEST beneath it. Operators
+# that fly for several airlines (SkyWest, Republic) only get a brand when a route hook
+# sets route["brand"] (the ICAO code of the airline selling the flight).
+OPERATOR_BRANDS = {
+    "QXE": "ASA", "ENY": "AAL", "PDT": "AAL", "JIA": "AAL", "EDV": "DAL", "GJS": "UAL",
+    "ASH": "UAL", "CPZ": "DAL", "JZA": "ACA", "SLI": "AMX",
+}
+
+
+def flight_brand(f):
+    """(brand, operator) ICAO codes; brand is None unless someone else flies it."""
+    op = f.get("raw_callsign", "")[:3]
+    brand = (f.get("route") or {}).get("brand") or OPERATOR_BRANDS.get(op)
+    return (brand if brand and brand != op else None), op
+
+
+def short_airline(name):
+    """'SkyWest Airlines' -> 'SKYWEST', for the line under a brand."""
+    name = clean(name).strip()
+    for tail in (" AIRLINES", " AIRLINE", " AIR LINES", " AIRWAYS", " INC", " LLC"):
+        name = name.removesuffix(tail)
+    return name
+
+
 def airline_color(f):
     code = airline_code(f)
     if code in AIRLINE_COLORS:
@@ -1164,17 +1382,29 @@ def draw_flight(led, f, i, n, t):
     kind = aircraft_kind(f)
 
     # Header: airline logo (if we have one), callsign, airline name
-    logo, _ = load_logo(airline_code(f))
+    brand, op = flight_brand(f)
+    bw, bh = LOGO_BOX
+    # a wide logo (a word mark) may use all the room left of the callsign, up to half the width
+    wide = min(GW // 2, GW - 3 - led.text_width(f["callsign"], 2) - 8)
+    logo, _ = load_logo(brand or op, (max(bw, wide), bh))
     tx = 2
     if logo is not None:
-        bw, bh = LOGO_BOX
+        lw = max(bw, logo.get_width())
         # centred in the header row (above the rule at fy(30))
-        led.blit_top(logo, 2 + (bw - logo.get_width()) // 2, (fy(30) + 1 - logo.get_height()) // 2)
-        tx = 2 + bw + 5
+        led.blit_top(logo, 2 + (lw - logo.get_width()) // 2, (fy(30) + 1 - logo.get_height()) // 2)
+        tx = 2 + lw + 5
     # callsign and airline name sit against the right edge, the logo on the left
-    led.text(f["callsign"], GW - 3, fy(3), color, scale=2, align="right", max_w=GW - tx - 3)
     airline = r.get("airline") or f["reg"] or "UNKNOWN AIRLINE"
-    led.text(airline, GW - 3, fy(20), WHITE, align="right", max_w=GW - tx - 3, scroll_t=t)
+    if brand:        # brand under the callsign, the airline flying it beneath that
+        led.text(f["callsign"], GW - 3, fy(1), color, scale=2, align="right", max_w=GW - tx - 3)
+        led.text(BRAND_NAMES.get(brand, brand), GW - 3, fy(16), WHITE, align="right",
+                 max_w=GW - tx - 3, scroll_t=t)
+        operator = r.get("operator") or (r.get("airline") if not r.get("brand") else "")
+        led.text(short_airline(operator) if operator else op, GW - 3, fy(23), GREY,
+                 align="right", max_w=GW - tx - 3, scroll_t=t)
+    else:
+        led.text(f["callsign"], GW - 3, fy(3), color, scale=2, align="right", max_w=GW - tx - 3)
+        led.text(airline, GW - 3, fy(20), WHITE, align="right", max_w=GW - tx - 3, scroll_t=t)
     led.hline(2, GW - 3, fy(30), RULE)
 
     # Route: FROM --- [plane icon] ---> TO
@@ -1364,6 +1594,7 @@ def draw_idle(led, status, t):
 #       pages()       -> list of (draw(led, t), seconds) extra pages for the rotation
 #       take_popup()  -> None, or (draw(led, t, elapsed), seconds, still_valid()) to
 #                        take over the screen right now (a tap dismisses it)
+#       asleep()      -> True to turn the screen off (cheap: called every frame)
 EXTENSIONS = []
 ADDON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flightbox_personal.py")
 if os.path.isfile(ADDON_FILE):
@@ -1373,6 +1604,30 @@ _apply_local_settings(warn=True)   # again, so add-on settings can be overridden
 
 
 # --------------------------- main -----------------------------
+_backlight = None    # the bl_power file, once found ("" = none / not writable)
+
+
+def set_backlight(on):
+    """Switch the panel's backlight, if it has one we may write (see docs/pi-setup.md)."""
+    global _backlight
+    if _backlight is None:
+        d = BACKLIGHT_DIR
+        if d == "auto":
+            try:
+                d = os.path.join("/sys/class/backlight", sorted(os.listdir("/sys/class/backlight"))[0])
+            except (OSError, IndexError):
+                d = ""
+        _backlight = os.path.join(d, "bl_power") if d else ""
+    if not _backlight:
+        return
+    try:
+        with open(_backlight, "w") as fh:
+            fh.write("0" if on else "1")
+    except OSError as e:
+        print(f"backlight: {e!r}; sleeping as a black screen instead")
+        _backlight = ""
+
+
 def page_keys(pages):
     """A stable name for each rotation page: the flight's hex for a card, else kind + index."""
     out, n = [], {}
@@ -1410,13 +1665,17 @@ def main():
     popup = None                     # (draw, seconds, still_valid, started) while one takes over
     press_at = None                  # when the current touch started, while held
     holders = [e for e in EXTENSIONS if hasattr(e, "long_press")]
+    sleepers = [e for e in EXTENSIONS if hasattr(e, "asleep")]
+    dark, woke_at = False, 0.0       # screen off (an add-on's asleep()); last wake-up tap
     clock = pygame.time.Clock()
     while True:
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
                 pygame.quit()
                 return
-            if ev.type == pygame.MOUSEBUTTONDOWN:  # touch arrives as a mouse click
+            if ev.type == pygame.MOUSEBUTTONDOWN and dark:
+                woke_at = time.time()              # a tap on a dark screen only wakes it
+            elif ev.type == pygame.MOUSEBUTTONDOWN:  # touch arrives as a mouse click
                 if popup and hasattr(popup[0], "on_tap"):
                     popup[0].on_tap()              # the pop-up handles taps itself
                 elif popup and getattr(popup[0], "sticky", False):
@@ -1451,6 +1710,20 @@ def main():
         if popup and (t - popup[3] > popup[1] or not popup[2]()):
             popup, page_start = None, t            # pop-up over, or no longer valid
         extra = [p for ext in EXTENSIONS if hasattr(ext, "pages") for p in ext.pages()]
+
+        sleep = (t - woke_at > SLEEP_WAKE_SECONDS and any(e.asleep() for e in sleepers)
+                 and not (popup and (SLEEP_POPUPS_WAKE or getattr(popup[0], "sticky", False))))
+        if sleep:                                  # screen off: a black frame, backlight off
+            if not dark:
+                dark, press_at = True, None
+                screen.fill((0, 0, 0))
+                pygame.display.flip()
+                set_backlight(False)
+            clock.tick(4)                          # still listen for taps, cheaply
+            continue
+        if dark:
+            dark, page_start = False, t
+            set_backlight(True)
 
         if popup:
             popup[0](led, t, t - popup[3])
