@@ -304,3 +304,17 @@ touch IRQ = GPIO17). Only the panel's start-up sequence and SPI speed differ.
 | Waveshare (B) Rev2.0 | `waveshare35b-v2` from `Waveshare35b-v2.zip` |
 | Generic "3.5inch RPi Display" / MPI3501 | `tft35a` (goodtft LCD-show `usr/tft35a-overlay.dtb`) |
 | MHS-3.5 | `mhs35` (goodtft LCD-show `usr/mhs35-overlay.dtb`) |
+
+## Letting FlightBox switch the backlight
+
+An add-on can put the screen to sleep (its `asleep()` hook, e.g. at night or when the
+room is empty). FlightBox then writes `/sys/class/backlight/*/bl_power`,
+which only root may write by default. The official 7" DSI panel has one; the 3.5" SPI
+screens usually don't, and then sleep is just a black screen. Allow it once:
+
+```bash
+echo 'SUBSYSTEM=="backlight", RUN+="/bin/chmod 0666 /sys/class/backlight/%k/bl_power /sys/class/backlight/%k/brightness"' \
+  | sudo tee /etc/udev/rules.d/99-flightbox-backlight.rules
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=backlight
+ls /sys/class/backlight/      # empty = no switchable backlight on this screen
+```

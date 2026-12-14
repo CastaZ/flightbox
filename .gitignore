@@ -3,6 +3,10 @@ flightbox.local.json
 # runtime data written on the device (e.g. by add-ons)
 notes.json
 notes.json.tmp
+missing_logos.json
+missing_logos.json.tmp
+# raw per-day data from tools/traffic_survey.py (has aircraft owner names)
+survey/20*.json
 # render output from tools/render_screens.py
 shots/
 shots_*/
